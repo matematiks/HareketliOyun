@@ -1,0 +1,232 @@
+import "./style.css";
+import {
+  type EnrollmentZonePreset,
+  type ResolutionPreset,
+  type TrackingComparisonMode,
+} from "./core/TrackingConfig.ts";
+import { TrackingEngine } from "./core/TrackingEngine.ts";
+import type { TelemetrySnapshot } from "./core/TrackingState.ts";
+import { CameraPreview } from "./debug/CameraPreview.ts";
+import { TelemetryPanel } from "./debug/TelemetryPanel.ts";
+import {
+  createTenTestScenarios,
+  type ManualTestScenario,
+} from "./debug/TestScenarios.ts";
+
+const engine = new TrackingEngine();
+void engine.initializeRuntime();
+
+const videoEl = document.getElementById("camera-video") as HTMLVideoElement;
+const previewCanvas = document.getElementById("preview-canvas") as HTMLCanvasElement;
+const telemetryRoot = document.getElementById("telemetry-root") as HTMLElement;
+const scenariosRoot = document.getElementById("scenarios-root") as HTMLElement;
+
+const preview = new CameraPreview(previewCanvas);
+const telemetryPanel = new TelemetryPanel(telemetryRoot);
+
+let simulationActive = false;
+let latestSnapshot: TelemetrySnapshot = engine.getTelemetry();
+const scenarios: ManualTestScenario[] = createTenTestScenarios();
+
+// Subscribe to engine telemetry updates
+engine.subscribe((snapshot) => {
+  latestSnapshot = snapshot;
+  telemetryPanel.update(snapshot);
+  preview.render(snapshot, videoEl, simulationActive);
+});
+
+// Controls
+const btnStart = document.getElementById("btn-start-cam") as HTMLButtonElement;
+const btnStop = document.getElementById("btn-stop-cam") as HTMLButtonElement;
+const btnReEnroll = document.getElementById("btn-re-enroll") as HTMLButtonElement;
+const btnSimToggle = document.getElementById("btn-sim-toggle") as HTMLButtonElement;
+
+btnStart.addEventListener("click", async () => {
+  simulationActive = false;
+  btnSimToggle.textContent = "Simulation: OFF";
+  preview.clearTrail();
+  const status = await engine.startCamera(videoEl);
+  if (!status.active && status.errorMessage) {
+    alert(`Camera unavailable: ${status.errorMessage}\nYou can use Simulation mode instead.`);
+  }
+});
+
+btnStop.addEventListener("click", () => {
+  simulationActive = false;
+  btnSimToggle.textContent = "Simulation: OFF";
+  preview.clearTrail();
+  engine.stopCamera();
+});
+
+btnReEnroll.addEventListener("click", () => {
+  preview.clearTrail();
+  engine.resetEnrollment();
+});
+
+btnSimToggle.addEventListener("click", () => {
+  simulationActive = !simulationActive;
+  btnSimToggle.textContent = simulationActive ? "Simulation: ON" : "Simulation: OFF";
+  preview.clearTrail();
+  if (simulationActive) {
+    engine.stopCamera();
+    engine.stepSimulation(0.5, 0.5, true, performance.now());
+  } else {
+    engine.resetEnrollment();
+  }
+});
+
+// Mouse / touch simulation on canvas
+function pointerToNorm(e: PointerEvent): { x: number; y: number } {
+  const rect = previewCanvas.getBoundingClientRect();
+  return {
+    x: Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width))),
+    y: Math.max(0, Math.min(1, (e.clientY - rect.top) / Math.max(1, rect.height))),
+  };
+}
+
+let pointerDown = false;
+previewCanvas.addEventListener("pointerdown", (e) => {
+  if (!simulationActive) return;
+  pointerDown = true;
+  const p = pointerToNorm(e);
+  engine.stepSimulation(p.x, p.y, true, performance.now());
+});
+previewCanvas.addEventListener("pointermove", (e) => {
+  if (!simulationActive) return;
+  const p = pointerToNorm(e);
+  engine.stepSimulation(p.x, p.y, pointerDown || e.buttons > 0 || true, performance.now());
+});
+previewCanvas.addEventListener("pointerleave", () => {
+  if (!simulationActive) return;
+  pointerDown = false;
+  engine.stepSimulation(0.5, 0.5, false, performance.now());
+});
+
+// Settings bindings
+const setMode = document.getElementById("set-mode") as HTMLSelectElement;
+const setZonePos = document.getElementById("set-zone-pos") as HTMLSelectElement;
+const setRes = document.getElementById("set-resolution") as HTMLSelectElement;
+const setLabel = document.getElementById("set-label") as HTMLInputElement;
+const setDetSens = document.getElementById("set-det-sens") as HTMLInputElement;
+const setTrkSens = document.getElementById("set-trk-sens") as HTMLInputElement;
+const setZoneSize = document.getElementById("set-zone-size") as HTMLInputElement;
+const setDuration = document.getElementById("set-duration") as HTMLInputElement;
+
+setMode.addEventListener("change", () => {
+  engine.updateConfig({ comparisonMode: setMode.value as TrackingComparisonMode });
+});
+setZonePos.addEventListener("change", () => {
+  engine.updateConfig({ enrollmentZonePreset: setZonePos.value as EnrollmentZonePreset });
+});
+setRes.addEventListener("change", () => {
+  engine.updateConfig({ cameraResolution: setRes.value as ResolutionPreset });
+});
+setLabel.addEventListener("input", () => {
+  engine.updateConfig({ objectLabel: setLabel.value || "Enrolled Object" });
+});
+setDetSens.addEventListener("input", () => {
+  const v = Number(setDetSens.value);
+  (document.getElementById("val-det") as HTMLElement).textContent = v.toFixed(2);
+  engine.updateConfig({ detectionSensitivity: v });
+});
+setTrkSens.addEventListener("input", () => {
+  const v = Number(setTrkSens.value);
+  (document.getElementById("val-trk") as HTMLElement).textContent = v.toFixed(2);
+  engine.updateConfig({ trackingSensitivity: v });
+});
+setZoneSize.addEventListener("input", () => {
+  const v = Number(setZoneSize.value);
+  (document.getElementById("val-size") as HTMLElement).textContent = v.toFixed(2);
+  engine.updateConfig({ enrollmentZoneSize: v });
+});
+setDuration.addEventListener("input", () => {
+  const v = Number(setDuration.value);
+  (document.getElementById("val-dur") as HTMLElement).textContent = String(v);
+  engine.updateConfig({ samplingDurationMs: v });
+});
+const setMultiView = document.getElementById("set-multiview") as HTMLInputElement;
+setMultiView.addEventListener("change", () => {
+  engine.updateConfig({ multiViewEnrollment: setMultiView.checked });
+});
+
+function renderScenarios(): void {
+  const rows = scenarios
+    .map(
+      (s) => `
+      <tr>
+        <td><strong>#${s.id}</strong></td>
+        <td><strong>${s.title}</strong><br/><span class="subtitle">${s.expectedBehavior}</span></td>
+        <td class="mono">${s.recordedStatus} | C:${s.recordedConfidence} | Q:${s.recordedQuality} | FPS:${s.recordedFps} | ReID:${s.recordedReIdMs}</td>
+        <td>
+          <button class="btn" data-capture="${s.id}">Capture</button>
+        </td>
+        <td>
+          <select data-status="${s.id}">
+            <option value="untested" ${s.status === "untested" ? "selected" : ""}>Untested</option>
+            <option value="pass" ${s.status === "pass" ? "selected" : ""}>Pass</option>
+            <option value="fail" ${s.status === "fail" ? "selected" : ""}>Fail</option>
+          </select>
+        </td>
+        <td>
+          <input type="text" data-notes="${s.id}" value="${s.notes}" placeholder="Observed failures / notes..." />
+        </td>
+      </tr>
+    `
+    )
+    .join("");
+
+  scenariosRoot.innerHTML = `
+    <table class="scenarios-table">
+      <thead>
+        <tr>
+          <th>#</th>
+          <th>Scenario &amp; Expected Behavior</th>
+          <th>Captured Metrics</th>
+          <th>Record</th>
+          <th>Result</th>
+          <th>Observations</th>
+        </tr>
+      </thead>
+      <tbody>${rows}</tbody>
+    </table>
+  `;
+
+  scenariosRoot.querySelectorAll<HTMLButtonElement>("[data-capture]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const id = Number(btn.dataset.capture);
+      const target = scenarios.find((x) => x.id === id);
+      if (!target) return;
+      target.recordedStatus = latestSnapshot.state.status;
+      target.recordedConfidence = `${Math.round(latestSnapshot.state.confidence * 100)}%`;
+      target.recordedQuality = `${Math.round(latestSnapshot.state.trackingQuality * 100)}%`;
+      target.recordedFps = String(latestSnapshot.fps);
+      target.recordedReIdMs =
+        latestSnapshot.state.reIdMs !== null
+          ? `${latestSnapshot.state.reIdMs}ms`
+          : "-";
+      renderScenarios();
+    });
+  });
+
+  scenariosRoot.querySelectorAll<HTMLSelectElement>("[data-status]").forEach((sel) => {
+    sel.addEventListener("change", () => {
+      const id = Number(sel.dataset.status);
+      const target = scenarios.find((x) => x.id === id);
+      if (target) {
+        target.status = sel.value as ManualTestScenario["status"];
+      }
+    });
+  });
+
+  scenariosRoot.querySelectorAll<HTMLInputElement>("[data-notes]").forEach((inp) => {
+    inp.addEventListener("input", () => {
+      const id = Number(inp.dataset.notes);
+      const target = scenarios.find((x) => x.id === id);
+      if (target) {
+        target.notes = inp.value;
+      }
+    });
+  });
+}
+
+renderScenarios();

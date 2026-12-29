@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>HareketliOyun — Calibration &amp; Debug Console</title>
+  </head>
+  <body>
+    <header class="top-bar">
+      <div>
+        <h1>HareketliOyun</h1>
+        <p class="subtitle">Local Hybrid Object Recognition &amp; Tracking Engine (Client-Side Only)</p>
+      </div>
+      <div class="privacy-badge">100% Local Processing • Zero Frame Upload</div>
+    </header>
+
+    <main class="layout">
+      <section class="panel preview-panel">
+        <div class="controls-bar">
+          <button id="btn-start-cam" class="btn primary">Start Camera</button>
+          <button id="btn-stop-cam" class="btn">Stop Camera</button>
+          <button id="btn-re-enroll" class="btn">Re-Enroll Object</button>
+          <button id="btn-sim-toggle" class="btn warn">Simulation: OFF</button>
+        </div>
+
+        <div class="canvas-wrap">
+          <video id="camera-video" playsinline muted hidden></video>
+          <canvas id="preview-canvas" width="640" height="480"></canvas>
+        </div>
+
+        <div class="settings-panel">
+          <h2>Engine Settings</h2>
+          <div class="settings-grid">
+            <label>
+              Comparison Mode
+              <select id="set-mode">
+                <option value="hybrid" selected>Hybrid (Flow + NCC + Color + KP)</option>
+                <option value="appearance">Appearance (Shape + Embed + KP)</option>
+                <option value="fast">Fast (Flow + Coarse NCC)</option>
+              </select>
+            </label>
+            <label>
+              Zone Position
+              <select id="set-zone-pos">
+                <option value="top-right" selected>Top-Right (Default)</option>
+                <option value="top-left">Top-Left</option>
+                <option value="center">Center</option>
+                <option value="bottom-right">Bottom-Right</option>
+                <option value="bottom-left">Bottom-Left</option>
+              </select>
+            </label>
+            <label>
+              Camera Resolution
+              <select id="set-resolution">
+                <option value="640x480" selected>640 × 480</option>
+                <option value="960x540">960 × 540</option>
+                <option value="1280x720">1280 × 720</option>
+              </select>
+            </label>
+            <label>
+              Object Label
+              <input id="set-label" type="text" value="Enrolled Object" maxlength="32" />
+            </label>
+            <label>
+              Detection Sensitivity (<span id="val-det">0.65</span>)
+              <input id="set-det-sens" type="range" min="0.1" max="1.0" step="0.05" value="0.65" />
+            </label>
+            <label>
+              Tracking Sensitivity (<span id="val-trk">0.65</span>)
+              <input id="set-trk-sens" type="range" min="0.1" max="1.0" step="0.05" value="0.65" />
+            </label>
+            <label>
+              Zone Size (<span id="val-size">0.28</span>)
+              <input id="set-zone-size" type="range" min="0.18" max="0.45" step="0.02" value="0.28" />
+            </label>
+            <label>
+              Sampling Duration (<span id="val-dur">1500</span> ms)
+              <input id="set-duration" type="range" min="1000" max="2500" step="100" value="1500" />
+            </label>
+            <label>
+              Multi-View Enrollment (2-Sided)
+              <input id="set-multiview" type="checkbox" />
+            </label>
+          </div>
+        </div>
+      </section>
+
+      <section class="panel telemetry-panel">
+        <h2>Live Telemetry</h2>
+        <div id="telemetry-root"></div>
+      </section>
+    </main>
+
+    <section class="panel scenarios-panel">
+      <h2>Ten Required Manual Test Scenarios</h2>
+      <p class="subtitle">Record real-device observations. Tests are never auto-marked as passed.</p>
+      <div id="scenarios-root"></div>
+    </section>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
