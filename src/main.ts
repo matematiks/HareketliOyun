@@ -12,6 +12,7 @@ import {
   createTenTestScenarios,
   type ManualTestScenario,
 } from "./debug/TestScenarios.ts";
+import { AvatarEngine } from "./avatar/AvatarEngine.ts";
 import { HumanVisionController } from "./human/HumanVisionController.ts";
 
 const engine = new TrackingEngine();
@@ -19,13 +20,23 @@ void engine.initializeRuntime();
 
 const videoEl = document.getElementById("camera-video") as HTMLVideoElement;
 const previewCanvas = document.getElementById("preview-canvas") as HTMLCanvasElement;
+const avatarCanvas = document.getElementById("avatar-canvas") as HTMLCanvasElement;
+const avatarWrap = document.getElementById("avatar-wrap") as HTMLElement;
 const telemetryRoot = document.getElementById("telemetry-root") as HTMLElement;
 const scenariosRoot = document.getElementById("scenarios-root") as HTMLElement;
 
 const preview = new CameraPreview(previewCanvas);
 const telemetryPanel = new TelemetryPanel(telemetryRoot);
 const humanVision = new HumanVisionController(previewCanvas);
+const avatarEngine = new AvatarEngine(avatarCanvas);
 void humanVision.initializeModel();
+
+// Avatar consumes ONLY MotionOutputAPI (ContinuousMotionState)
+humanVision.getMotionEngine().subscribe((motionState) => {
+  if (activeVisionMode === "human-pose") {
+    avatarEngine.update(motionState);
+  }
+});
 
 type VisionMode = "human-pose" | "object-tracking";
 let activeVisionMode: VisionMode = "human-pose";
@@ -73,6 +84,9 @@ engine.subscribeCameraStatus((status) => {
 humanVision.getCameraManager().subscribeStatus((status) => {
   if (activeVisionMode === "human-pose") {
     cameraStatusText.textContent = formatCameraStatus(status);
+    if (!status.active) {
+      avatarEngine.reset();
+    }
   }
 });
 
@@ -86,7 +100,8 @@ humanVision.subscribe((tele, _frame, motion) => {
   const centerText = motion.bodyCenter
     ? ` • Center: (${motion.bodyCenter.x.toFixed(2)}, ${motion.bodyCenter.y.toFixed(2)})`
     : "";
-  poseTelemetryText.textContent = `Pose: ${motion.trackingStatus.toUpperCase()} • Valid Joints: ${motion.validJointCount}/33 • Vis: ${Math.round(tele.averageVisibility * 100)}% • FPS: ${tele.fps} • Pose: ${tele.processingTimeMs.toFixed(1)}ms (P95: ${tele.p95ProcessingTimeMs.toFixed(1)}ms) • Motion: ${motion.processingTimeMs.toFixed(2)}ms • Drop: ${tele.droppedFrames}${centerText}${lostText} • ${modelText}`;
+  const avatarText = ` • Avatar: ${avatarEngine.getLastRenderTimeMs().toFixed(2)}ms`;
+  poseTelemetryText.textContent = `Pose: ${motion.trackingStatus.toUpperCase()} • Valid Joints: ${motion.validJointCount}/33 • Vis: ${Math.round(tele.averageVisibility * 100)}% • FPS: ${tele.fps} • Pose: ${tele.processingTimeMs.toFixed(1)}ms (P95: ${tele.p95ProcessingTimeMs.toFixed(1)}ms) • Motion: ${motion.processingTimeMs.toFixed(2)}ms${avatarText} • Drop: ${tele.droppedFrames}${centerText}${lostText} • ${modelText}`;
 });
 
 const syncModeUi = () => {
@@ -94,8 +109,10 @@ const syncModeUi = () => {
   btnReEnroll.hidden = isHuman;
   btnSimToggle.hidden = isHuman;
   poseTelemetryText.hidden = !isHuman;
+  avatarWrap.hidden = !isHuman;
   if (isHuman) {
     humanVision.renderIdle();
+    avatarEngine.renderIdle();
   } else {
     preview.render(engine.getTelemetry(), videoEl, simulationActive);
   }
@@ -109,6 +126,7 @@ setVisionMode.addEventListener("change", () => {
   btnSimToggle.textContent = "Simulation: OFF";
   preview.clearTrail();
   humanVision.stop();
+  avatarEngine.reset();
   engine.stopCamera();
   activeVisionMode = nextMode;
   syncModeUi();
@@ -145,6 +163,7 @@ btnStop.addEventListener("click", () => {
   btnSimToggle.textContent = "Simulation: OFF";
   preview.clearTrail();
   humanVision.stop();
+  avatarEngine.reset();
   engine.stopCamera();
 });
 

@@ -30,9 +30,14 @@
         <p id="pose-telemetry-text" class="subtitle mono" style="margin: 0 0 2px;">Pose: initializing • Model: loading...</p>
         <p class="subtitle" style="margin: 0 0 8px;">Fixed Framing: Digital zoom &amp; auto-framing are disabled. On macOS, ensure Video Effects → Center Stage is OFF if available.</p>
 
-        <div class="canvas-wrap">
-          <video id="camera-video" playsinline muted hidden></video>
-          <canvas id="preview-canvas" width="640" height="480"></canvas>
+        <div class="stage-grid">
+          <div class="canvas-wrap">
+            <video id="camera-video" playsinline muted hidden></video>
+            <canvas id="preview-canvas" width="640" height="480"></canvas>
+          </div>
+          <div id="avatar-wrap" class="canvas-wrap">
+            <canvas id="avatar-canvas" width="640" height="480"></canvas>
+          </div>
         </div>
 
         <div class="settings-panel">

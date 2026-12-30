@@ -107,16 +107,23 @@ h2 {
   color: #fde047;
 }
 
+.stage-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
 .canvas-wrap {
   width: 100%;
   background: #020617;
   border-radius: 8px;
   overflow: hidden;
   border: 1px solid #1e293b;
-  margin-bottom: 14px;
 }
 
-#preview-canvas {
+#preview-canvas,
+#avatar-canvas {
   display: block;
   width: 100%;
   height: auto;
