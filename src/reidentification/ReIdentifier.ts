@@ -24,6 +24,8 @@ export interface ReIdResult {
   candidate: ReIdCandidate | null;
   searchTimeMs: number;
   rejectedDistractors: number;
+  proposalCount: number;
+  bestRawConfidence: number;
 }
 
 /**
@@ -104,8 +106,65 @@ export class ReIdentifier {
       }
     }
 
+    // Include lastKnownBbox and initialBbox as direct proposals in case object returns near prior location
+    const directBoxes: NormalizedBoundingBox[] = [];
+    if (lastKnownBbox) directBoxes.push(lastKnownBbox);
+    directBoxes.push(profile.initialBbox);
+    for (const box of directBoxes) {
+      const rx = Math.max(0, Math.floor(box.x * width));
+      const ry = Math.max(0, Math.floor(box.y * height));
+      const rw = Math.max(6, Math.min(width - rx, Math.floor(box.width * width)));
+      const rh = Math.max(6, Math.min(height - ry, Math.floor(box.height * height)));
+      const { histogram } = ColorAnalyzer.extractProfile(data, width, height, {
+        x: rx,
+        y: ry,
+        w: rw,
+        h: rh,
+      });
+      let bestColorScore = 0;
+      for (const targetHist of histTargets) {
+        const c = ColorAnalyzer.compareHistograms(histogram, targetHist);
+        if (c > bestColorScore) bestColorScore = c;
+      }
+      if (bestColorScore >= 0.4) {
+        proposals.push({ bbox: box, coarseScore: bestColorScore });
+      }
+    }
+
     proposals.sort((a, b) => b.coarseScore - a.coarseScore);
-    const topProposals = proposals.slice(0, 8);
+
+    // Refine top 2 coarse proposals with small spatial offsets (±4%) to overcome grid quantization for NCC alignment
+    const refinedProposals: Array<{ bbox: NormalizedBoundingBox; coarseScore: number }> = [];
+    const seenKeys = new Set<string>();
+    const addUnique = (p: { bbox: NormalizedBoundingBox; coarseScore: number }) => {
+      const key = `${Math.round(p.bbox.x * 50)}:${Math.round(p.bbox.y * 50)}:${Math.round(p.bbox.width * 50)}`;
+      if (!seenKeys.has(key)) {
+        seenKeys.add(key);
+        refinedProposals.push(p);
+      }
+    };
+
+    for (const p of proposals.slice(0, 6)) {
+      addUnique(p);
+    }
+    const offsets = [
+      [-0.04, 0],
+      [0.04, 0],
+      [0, -0.04],
+      [0, 0.04],
+    ] as const;
+    for (const seed of proposals.slice(0, 2)) {
+      for (const [dx, dy] of offsets) {
+        const nx = Math.max(0, Math.min(1 - seed.bbox.width, seed.bbox.x + dx));
+        const ny = Math.max(0, Math.min(1 - seed.bbox.height, seed.bbox.y + dy));
+        addUnique({
+          bbox: { x: nx, y: ny, width: seed.bbox.width, height: seed.bbox.height },
+          coarseScore: seed.coarseScore,
+        });
+      }
+    }
+
+    const topProposals = refinedProposals.slice(0, 12);
 
     // Step 2: Fine identity verification against ALL views & their frozen reference samples
     let bestCandidate: ReIdCandidate | null = null;
@@ -232,7 +291,7 @@ export class ReIdentifier {
         }
       }
 
-      const passesTemplateFloor = bestTemplate >= 0.48;
+      const passesTemplateFloor = bestTemplate >= 0.54;
       const passesEdgeFloor = bestEdge >= 0.45;
 
       if (
@@ -273,6 +332,8 @@ export class ReIdentifier {
         candidate: null,
         searchTimeMs,
         rejectedDistractors,
+        proposalCount: topProposals.length,
+        bestRawConfidence: bestCandidate?.confidence ?? 0,
       };
     }
 
@@ -310,6 +371,8 @@ export class ReIdentifier {
       candidate: bestCandidate,
       searchTimeMs,
       rejectedDistractors,
+      proposalCount: topProposals.length,
+      bestRawConfidence: bestCandidate.confidence,
     };
   }
 }

@@ -16,7 +16,7 @@ const VALID_TRACKING_TRANSITIONS: Record<TrackingStatus, TrackingStatus[]> = {
   idle: ["searching", "tracking", "idle"],
   searching: ["tracking", "lost", "idle", "searching"],
   tracking: ["lost", "reacquiring", "searching", "idle", "tracking"],
-  lost: ["reacquiring", "searching", "idle", "lost"],
+  lost: ["reacquiring", "tracking", "searching", "idle", "lost"],
   reacquiring: ["tracking", "lost", "searching", "idle", "reacquiring"],
 };
 
