@@ -40,6 +40,25 @@ const btnStart = document.getElementById("btn-start-cam") as HTMLButtonElement;
 const btnStop = document.getElementById("btn-stop-cam") as HTMLButtonElement;
 const btnReEnroll = document.getElementById("btn-re-enroll") as HTMLButtonElement;
 const btnSimToggle = document.getElementById("btn-sim-toggle") as HTMLButtonElement;
+const cameraStatusText = document.getElementById("camera-status-text") as HTMLElement;
+
+engine.subscribeCameraStatus((status) => {
+  if (status.active) {
+    cameraStatusText.textContent = `Camera: ${status.deviceLabel ?? "Built-in Camera"} (${status.width}×${status.height}) • Framing: ${status.framingMode} • Permission: ${status.permissionState}`;
+  } else if (status.connectionState === "connecting") {
+    cameraStatusText.textContent = "Camera: Connecting...";
+  } else if (status.errorMessage) {
+    cameraStatusText.textContent = `Camera (${status.connectionState}): ${status.errorMessage}`;
+  } else {
+    cameraStatusText.textContent = `Camera: ${status.connectionState} • Permission: ${status.permissionState}`;
+  }
+});
+
+const cleanupOnExit = () => {
+  engine.dispose();
+};
+window.addEventListener("pagehide", cleanupOnExit);
+window.addEventListener("beforeunload", cleanupOnExit);
 
 btnStart.addEventListener("click", async () => {
   simulationActive = false;

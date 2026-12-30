@@ -1,4 +1,10 @@
-import { CameraManager, type CameraStatus } from "../camera/CameraManager.ts";
+import {
+  CameraManager,
+  type CameraDeviceInfo,
+  type CameraDevicesListener,
+  type CameraStatus,
+  type CameraStatusListener,
+} from "../camera/CameraManager.ts";
 import { FrameProvider, type AcquiredFrame } from "../camera/FrameProvider.ts";
 import { BboxOneEuroFilter } from "../motion/OneEuroFilter.ts";
 import { CoordinateNormalizer } from "../motion/CoordinateNormalizer.ts";
@@ -67,6 +73,8 @@ export class TrackingEngine {
   private isSimulated = false;
   private simFrameId = 0;
   private frameResolution = { width: 320, height: 240 };
+  private lastVideoElement: HTMLVideoElement | null = null;
+  private disposed = false;
 
   constructor(partialConfig?: Partial<TrackingConfig>) {
     this.config = { ...createDefaultConfig(), ...partialConfig };
@@ -87,6 +95,29 @@ export class TrackingEngine {
       message: "Start camera or simulation to begin.",
       retryGuidance: null,
     };
+
+    this.cameraManager.subscribeStatus((status) => {
+      if (status.connectionState === "disconnected") {
+        this.frameProvider.stopLoop();
+        this.lifecycle.reset();
+        this.activeProfile = null;
+        this.lastKnownBbox = null;
+        this.state = createInitialTrackingState();
+        this.enrollmentFeedback = {
+          ...this.enrollmentFeedback,
+          phase: "IDLE",
+          candidateDetected: false,
+          candidateBbox: null,
+          progress: 0,
+          sampleCount: 0,
+          message: status.errorMessage ?? "Camera disconnected.",
+          retryGuidance: "Reconnect or select another camera.",
+        };
+        this.profileUpdateAllowed = false;
+        this.profileUpdateBlockReason = "Camera disconnected";
+        this.emit();
+      }
+    });
   }
 
   public async initializeRuntime(): Promise<void> {
@@ -155,11 +186,33 @@ export class TrackingEngine {
     };
   }
 
-  public async startCamera(videoElement: HTMLVideoElement): Promise<CameraStatus> {
+  public async listCameraDevices(): Promise<CameraDeviceInfo[]> {
+    return this.cameraManager.listDevices();
+  }
+
+  public getCameraStatus(): CameraStatus {
+    return this.cameraManager.getStatus();
+  }
+
+  public subscribeCameraStatus(listener: CameraStatusListener): () => void {
+    return this.cameraManager.subscribeStatus(listener);
+  }
+
+  public subscribeCameraDevices(listener: CameraDevicesListener): () => void {
+    return this.cameraManager.subscribeDevices(listener);
+  }
+
+  public async startCamera(
+    videoElement: HTMLVideoElement,
+    deviceId?: string | null
+  ): Promise<CameraStatus> {
     this.isSimulated = false;
+    this.lastVideoElement = videoElement;
+    this.frameProvider.stopLoop(this.cameraManager.getVideoElement());
     const status = await this.cameraManager.start(
       videoElement,
-      this.config.cameraResolution
+      this.config.cameraResolution,
+      deviceId
     );
 
     if (status.active) {
@@ -181,6 +234,18 @@ export class TrackingEngine {
 
     this.emit();
     return status;
+  }
+
+  public async switchCamera(deviceId: string | null): Promise<CameraStatus> {
+    const videoEl =
+      this.cameraManager.getVideoElement() ?? this.lastVideoElement;
+    if (!videoEl) {
+      return this.cameraManager.switchDevice(
+        deviceId,
+        this.config.cameraResolution
+      );
+    }
+    return this.startCamera(videoEl, deviceId);
   }
 
   public stopCamera(): void {
@@ -653,7 +718,11 @@ export class TrackingEngine {
   }
 
   public dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
     this.stopCamera();
+    this.lastVideoElement = null;
+    this.cameraManager.dispose();
     this.modelManager.dispose();
     this.listeners.clear();
   }

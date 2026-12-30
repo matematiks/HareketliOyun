@@ -19,7 +19,9 @@ export class FrameProvider {
   private ctx: CanvasRenderingContext2D | null = null;
   private rafHandle: number | null = null;
   private vfcHandle: number | null = null;
+  private activeVideo: HTMLVideoElement | null = null;
   private running = false;
+  private loopGeneration = 0;
   private frameCounter = 0;
   private processingWidth: number;
   private processingHeight: number;
@@ -92,27 +94,32 @@ export class FrameProvider {
     video: HTMLVideoElement,
     onFrame: (frame: AcquiredFrame) => void
   ): void {
-    this.stopLoop();
+    this.stopLoop(video);
     this.running = true;
+    this.loopGeneration += 1;
+    const myGen = this.loopGeneration;
+    this.activeVideo = video;
     const vfcVideo = video as VideoFrameCallbackVideo;
 
     if (typeof vfcVideo.requestVideoFrameCallback === "function") {
       const tickVfc = (now: DOMHighResTimeStamp) => {
-        if (!this.running) return;
+        if (!this.running || myGen !== this.loopGeneration) return;
         const frame = this.captureMirroredFrame(video, now);
         if (frame) {
           onFrame(frame);
         }
+        if (!this.running || myGen !== this.loopGeneration) return;
         this.vfcHandle = vfcVideo.requestVideoFrameCallback!(tickVfc);
       };
       this.vfcHandle = vfcVideo.requestVideoFrameCallback(tickVfc);
     } else {
       const tickRaf = (now: DOMHighResTimeStamp) => {
-        if (!this.running) return;
+        if (!this.running || myGen !== this.loopGeneration) return;
         const frame = this.captureMirroredFrame(video, now);
         if (frame) {
           onFrame(frame);
         }
+        if (!this.running || myGen !== this.loopGeneration) return;
         this.rafHandle = requestAnimationFrame(tickRaf);
       };
       this.rafHandle = requestAnimationFrame(tickRaf);
@@ -121,19 +128,22 @@ export class FrameProvider {
 
   public stopLoop(video?: HTMLVideoElement | null): void {
     this.running = false;
+    this.loopGeneration += 1;
     if (this.rafHandle !== null) {
       cancelAnimationFrame(this.rafHandle);
       this.rafHandle = null;
     }
-    const vfcVideo = video as VideoFrameCallbackVideo | undefined | null;
+    const targetVideo = video ?? this.activeVideo;
+    const vfcVideo = targetVideo as VideoFrameCallbackVideo | undefined | null;
     if (
       this.vfcHandle !== null &&
       vfcVideo &&
       typeof vfcVideo.cancelVideoFrameCallback === "function"
     ) {
       vfcVideo.cancelVideoFrameCallback(this.vfcHandle);
-      this.vfcHandle = null;
     }
+    this.vfcHandle = null;
+    this.activeVideo = null;
   }
 
   public nextSyntheticFrameId(): number {
