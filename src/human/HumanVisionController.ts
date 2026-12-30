@@ -1,0 +1,180 @@
+import { CameraManager, type CameraStatus } from "../camera/CameraManager.ts";
+import type { ResolutionPreset } from "../core/TrackingConfig.ts";
+import { HumanPoseProvider } from "./HumanPoseProvider.ts";
+import { PoseSkeletonRenderer } from "./PoseSkeletonRenderer.ts";
+import type { PoseFrame, PoseTelemetry } from "./PoseTypes.ts";
+
+type VideoFrameCallbackVideo = HTMLVideoElement & {
+  requestVideoFrameCallback?: (
+    callback: (now: DOMHighResTimeStamp, metadata: { mediaTime: number }) => void
+  ) => number;
+  cancelVideoFrameCallback?: (handle: number) => void;
+};
+
+export type HumanTelemetryListener = (telemetry: PoseTelemetry, frame: PoseFrame | null) => void;
+
+/**
+ * Coordinates Phase 1 CameraManager + Phase 2 HumanPoseProvider + PoseSkeletonRenderer
+ * without touching TrackingEngine.
+ */
+export class HumanVisionController {
+  private readonly cameraManager = new CameraManager();
+  private readonly poseProvider: HumanPoseProvider;
+  private readonly renderer: PoseSkeletonRenderer;
+
+  private activeVideo: HTMLVideoElement | null = null;
+  private running = false;
+  private loopGeneration = 0;
+  private rafHandle: number | null = null;
+  private vfcHandle: number | null = null;
+  private disposed = false;
+  private latestFrame: PoseFrame | null = null;
+  private listeners = new Set<HumanTelemetryListener>();
+
+  constructor(canvas: HTMLCanvasElement, poseProvider?: HumanPoseProvider) {
+    this.renderer = new PoseSkeletonRenderer(canvas);
+    this.poseProvider = poseProvider ?? new HumanPoseProvider({ mirrored: true });
+
+    this.cameraManager.subscribeStatus((status) => {
+      if (status.connectionState === "disconnected") {
+        this.stopLoop();
+        this.poseProvider.resetState();
+        this.latestFrame = null;
+        this.renderCurrent();
+        this.emit();
+      }
+    });
+  }
+
+  public getCameraManager(): CameraManager {
+    return this.cameraManager;
+  }
+
+  public getTelemetry(): PoseTelemetry {
+    return this.poseProvider.getTelemetry();
+  }
+
+  public subscribe(listener: HumanTelemetryListener): () => void {
+    this.listeners.add(listener);
+    listener(this.poseProvider.getTelemetry(), this.latestFrame);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  public async initializeModel(): Promise<PoseTelemetry> {
+    const tele = await this.poseProvider.initialize(true);
+    this.emit();
+    return tele;
+  }
+
+  public async start(
+    videoEl: HTMLVideoElement,
+    resolution: ResolutionPreset = "640x480"
+  ): Promise<CameraStatus> {
+    if (!this.poseProvider.isReady()) {
+      void this.initializeModel();
+    }
+
+    const status = await this.cameraManager.start(videoEl, resolution);
+    if (status.active) {
+      this.poseProvider.resetState();
+      this.latestFrame = null;
+      this.startLoop(videoEl);
+    }
+    this.renderCurrent();
+    this.emit();
+    return status;
+  }
+
+  public stop(): void {
+    this.stopLoop();
+    this.cameraManager.stop();
+    this.poseProvider.resetState();
+    this.latestFrame = null;
+    this.renderCurrent();
+    this.emit();
+  }
+
+  public renderIdle(): void {
+    this.renderCurrent();
+  }
+
+  public dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.stop();
+    this.cameraManager.dispose();
+    this.poseProvider.dispose();
+    this.listeners.clear();
+  }
+
+  private startLoop(video: HTMLVideoElement): void {
+    this.stopLoop();
+    this.running = true;
+    this.loopGeneration += 1;
+    const myGen = this.loopGeneration;
+    this.activeVideo = video;
+    const vfcVideo = video as VideoFrameCallbackVideo;
+
+    const processTick = (ts: number) => {
+      if (!this.running || myGen !== this.loopGeneration) return;
+      const frame = this.poseProvider.processVideoFrame(video, ts);
+      if (frame) {
+        this.latestFrame = frame;
+      }
+      this.renderCurrent();
+      this.emit();
+    };
+
+    if (typeof vfcVideo.requestVideoFrameCallback === "function") {
+      const tickVfc = (now: DOMHighResTimeStamp) => {
+        processTick(now);
+        if (!this.running || myGen !== this.loopGeneration) return;
+        this.vfcHandle = vfcVideo.requestVideoFrameCallback!(tickVfc);
+      };
+      this.vfcHandle = vfcVideo.requestVideoFrameCallback(tickVfc);
+    } else {
+      const tickRaf = (now: DOMHighResTimeStamp) => {
+        processTick(now);
+        if (!this.running || myGen !== this.loopGeneration) return;
+        this.rafHandle = requestAnimationFrame(tickRaf);
+      };
+      this.rafHandle = requestAnimationFrame(tickRaf);
+    }
+  }
+
+  private stopLoop(): void {
+    this.running = false;
+    this.loopGeneration += 1;
+    if (this.rafHandle !== null) {
+      cancelAnimationFrame(this.rafHandle);
+      this.rafHandle = null;
+    }
+    const vfcVideo = this.activeVideo as VideoFrameCallbackVideo | null;
+    if (
+      this.vfcHandle !== null &&
+      vfcVideo &&
+      typeof vfcVideo.cancelVideoFrameCallback === "function"
+    ) {
+      vfcVideo.cancelVideoFrameCallback(this.vfcHandle);
+    }
+    this.vfcHandle = null;
+    this.activeVideo = null;
+  }
+
+  private renderCurrent(): void {
+    this.renderer.render(
+      this.latestFrame,
+      this.poseProvider.getTelemetry(),
+      this.cameraManager.getVideoElement()
+    );
+  }
+
+  private emit(): void {
+    const tele = this.poseProvider.getTelemetry();
+    for (const listener of this.listeners) {
+      listener(tele, this.latestFrame);
+    }
+  }
+}

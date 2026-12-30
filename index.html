@@ -21,8 +21,13 @@
           <button id="btn-stop-cam" class="btn">Stop Camera</button>
           <button id="btn-re-enroll" class="btn">Re-Enroll Object</button>
           <button id="btn-sim-toggle" class="btn warn">Simulation: OFF</button>
+          <select id="set-vision-mode" class="btn" aria-label="Vision Mode">
+            <option value="human-pose" selected>Human Pose (v0.1)</option>
+            <option value="object-tracking">Object Tracking (Legacy)</option>
+          </select>
         </div>
         <p id="camera-status-text" class="subtitle" style="margin: 6px 0 2px;">Camera: Idle</p>
+        <p id="pose-telemetry-text" class="subtitle mono" style="margin: 0 0 2px;">Pose: initializing • Model: loading...</p>
         <p class="subtitle" style="margin: 0 0 8px;">Fixed Framing: Digital zoom &amp; auto-framing are disabled. On macOS, ensure Video Effects → Center Stage is OFF if available.</p>
 
         <div class="canvas-wrap">

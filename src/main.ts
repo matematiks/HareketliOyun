@@ -12,6 +12,7 @@ import {
   createTenTestScenarios,
   type ManualTestScenario,
 } from "./debug/TestScenarios.ts";
+import { HumanVisionController } from "./human/HumanVisionController.ts";
 
 const engine = new TrackingEngine();
 void engine.initializeRuntime();
@@ -23,16 +24,22 @@ const scenariosRoot = document.getElementById("scenarios-root") as HTMLElement;
 
 const preview = new CameraPreview(previewCanvas);
 const telemetryPanel = new TelemetryPanel(telemetryRoot);
+const humanVision = new HumanVisionController(previewCanvas);
+void humanVision.initializeModel();
 
+type VisionMode = "human-pose" | "object-tracking";
+let activeVisionMode: VisionMode = "human-pose";
 let simulationActive = false;
 let latestSnapshot: TelemetrySnapshot = engine.getTelemetry();
 const scenarios: ManualTestScenario[] = createTenTestScenarios();
 
-// Subscribe to engine telemetry updates
+// Subscribe to engine telemetry updates (Object Tracking mode only)
 engine.subscribe((snapshot) => {
   latestSnapshot = snapshot;
   telemetryPanel.update(snapshot);
-  preview.render(snapshot, videoEl, simulationActive);
+  if (activeVisionMode === "object-tracking") {
+    preview.render(snapshot, videoEl, simulationActive);
+  }
 });
 
 // Controls
@@ -40,21 +47,72 @@ const btnStart = document.getElementById("btn-start-cam") as HTMLButtonElement;
 const btnStop = document.getElementById("btn-stop-cam") as HTMLButtonElement;
 const btnReEnroll = document.getElementById("btn-re-enroll") as HTMLButtonElement;
 const btnSimToggle = document.getElementById("btn-sim-toggle") as HTMLButtonElement;
+const setVisionMode = document.getElementById("set-vision-mode") as HTMLSelectElement;
 const cameraStatusText = document.getElementById("camera-status-text") as HTMLElement;
+const poseTelemetryText = document.getElementById("pose-telemetry-text") as HTMLElement;
+
+const formatCameraStatus = (status: ReturnType<typeof engine.getCameraStatus>) => {
+  if (status.active) {
+    return `Camera: ${status.deviceLabel ?? "Built-in Camera"} (${status.width}×${status.height}) • Framing: ${status.framingMode} • Permission: ${status.permissionState}`;
+  }
+  if (status.connectionState === "connecting") {
+    return "Camera: Connecting...";
+  }
+  if (status.errorMessage) {
+    return `Camera (${status.connectionState}): ${status.errorMessage}`;
+  }
+  return `Camera: ${status.connectionState} • Permission: ${status.permissionState}`;
+};
 
 engine.subscribeCameraStatus((status) => {
-  if (status.active) {
-    cameraStatusText.textContent = `Camera: ${status.deviceLabel ?? "Built-in Camera"} (${status.width}×${status.height}) • Framing: ${status.framingMode} • Permission: ${status.permissionState}`;
-  } else if (status.connectionState === "connecting") {
-    cameraStatusText.textContent = "Camera: Connecting...";
-  } else if (status.errorMessage) {
-    cameraStatusText.textContent = `Camera (${status.connectionState}): ${status.errorMessage}`;
-  } else {
-    cameraStatusText.textContent = `Camera: ${status.connectionState} • Permission: ${status.permissionState}`;
+  if (activeVisionMode === "object-tracking") {
+    cameraStatusText.textContent = formatCameraStatus(status);
   }
 });
 
+humanVision.getCameraManager().subscribeStatus((status) => {
+  if (activeVisionMode === "human-pose") {
+    cameraStatusText.textContent = formatCameraStatus(status);
+  }
+});
+
+humanVision.subscribe((tele) => {
+  if (tele.errorMessage) {
+    poseTelemetryText.textContent = `Pose Error: ${tele.errorMessage}`;
+    return;
+  }
+  const modelText = tele.modelReady ? tele.backend : "loading PoseLandmarker...";
+  const lostText = tele.lostDurationMs !== null ? ` • Lost: ${tele.lostDurationMs}ms` : "";
+  poseTelemetryText.textContent = `Pose: ${tele.status.toUpperCase()} • Landmarks: ${tele.landmarkCount}/33 • Vis: ${Math.round(tele.averageVisibility * 100)}% • FPS: ${tele.fps} • Time: ${tele.processingTimeMs.toFixed(1)}ms (P95: ${tele.p95ProcessingTimeMs.toFixed(1)}ms) • Drop: ${tele.droppedFrames}${lostText} • ${modelText}`;
+});
+
+const syncModeUi = () => {
+  const isHuman = activeVisionMode === "human-pose";
+  btnReEnroll.hidden = isHuman;
+  btnSimToggle.hidden = isHuman;
+  poseTelemetryText.hidden = !isHuman;
+  if (isHuman) {
+    humanVision.renderIdle();
+  } else {
+    preview.render(engine.getTelemetry(), videoEl, simulationActive);
+  }
+};
+syncModeUi();
+
+setVisionMode.addEventListener("change", () => {
+  const nextMode = setVisionMode.value as VisionMode;
+  if (nextMode === activeVisionMode) return;
+  simulationActive = false;
+  btnSimToggle.textContent = "Simulation: OFF";
+  preview.clearTrail();
+  humanVision.stop();
+  engine.stopCamera();
+  activeVisionMode = nextMode;
+  syncModeUi();
+});
+
 const cleanupOnExit = () => {
+  humanVision.dispose();
   engine.dispose();
 };
 window.addEventListener("pagehide", cleanupOnExit);
@@ -64,9 +122,18 @@ btnStart.addEventListener("click", async () => {
   simulationActive = false;
   btnSimToggle.textContent = "Simulation: OFF";
   preview.clearTrail();
-  const status = await engine.startCamera(videoEl);
-  if (!status.active && status.errorMessage) {
-    alert(`Camera unavailable: ${status.errorMessage}\nYou can use Simulation mode instead.`);
+  if (activeVisionMode === "human-pose") {
+    engine.stopCamera();
+    const status = await humanVision.start(videoEl, engine.getConfig().cameraResolution);
+    if (!status.active && status.errorMessage) {
+      alert(`Camera unavailable: ${status.errorMessage}`);
+    }
+  } else {
+    humanVision.stop();
+    const status = await engine.startCamera(videoEl);
+    if (!status.active && status.errorMessage) {
+      alert(`Camera unavailable: ${status.errorMessage}\nYou can use Simulation mode instead.`);
+    }
   }
 });
 
@@ -74,6 +141,7 @@ btnStop.addEventListener("click", () => {
   simulationActive = false;
   btnSimToggle.textContent = "Simulation: OFF";
   preview.clearTrail();
+  humanVision.stop();
   engine.stopCamera();
 });
 
