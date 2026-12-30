@@ -9,12 +9,20 @@ const POSE_CONNECTIONS: ReadonlyArray<readonly [number, number]> = [
   [11, 23],
   [12, 24],
   [23, 24],
-  // Left arm
+  // Left arm & hand reference points (wrist -> pinky/index/thumb)
   [11, 13],
   [13, 15],
-  // Right arm
+  [15, 17],
+  [15, 19],
+  [15, 21],
+  [17, 19],
+  // Right arm & hand reference points (wrist -> pinky/index/thumb)
   [12, 14],
   [14, 16],
+  [16, 18],
+  [16, 20],
+  [16, 22],
+  [18, 20],
   // Left leg
   [23, 25],
   [25, 27],

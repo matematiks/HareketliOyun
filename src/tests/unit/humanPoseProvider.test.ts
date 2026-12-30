@@ -204,7 +204,8 @@ describe("PoseSkeletonRenderer", () => {
       renderer.render(poseFrame, provider.getTelemetry(), createMockVideo())
     ).not.toThrow();
     expect(ctx.drawImage).toHaveBeenCalledWith(expect.anything(), 0, 0, 640, 480);
-    expect(ctx.stroke).toHaveBeenCalled();
-    expect(ctx.arc).toHaveBeenCalled();
+    // 18 body bones + 8 hand reference bones (15->17/19/21, 17->19, 16->18/20/22, 18->20) = 26 bone segments
+    expect(ctx.stroke).toHaveBeenCalledTimes(26);
+    expect(ctx.arc).toHaveBeenCalledTimes(33);
   });
 });

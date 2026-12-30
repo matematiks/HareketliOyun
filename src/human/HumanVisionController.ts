@@ -1,6 +1,8 @@
 import { CameraManager, type CameraStatus } from "../camera/CameraManager.ts";
 import type { ResolutionPreset } from "../core/TrackingConfig.ts";
 import { HumanPoseProvider } from "./HumanPoseProvider.ts";
+import { MotionEngine } from "./MotionEngine.ts";
+import type { ContinuousMotionState } from "./MotionOutputAPI.ts";
 import { PoseSkeletonRenderer } from "./PoseSkeletonRenderer.ts";
 import type { PoseFrame, PoseTelemetry } from "./PoseTypes.ts";
 
@@ -11,15 +13,20 @@ type VideoFrameCallbackVideo = HTMLVideoElement & {
   cancelVideoFrameCallback?: (handle: number) => void;
 };
 
-export type HumanTelemetryListener = (telemetry: PoseTelemetry, frame: PoseFrame | null) => void;
+export type HumanTelemetryListener = (
+  telemetry: PoseTelemetry,
+  frame: PoseFrame | null,
+  motionState: ContinuousMotionState
+) => void;
 
 /**
- * Coordinates Phase 1 CameraManager + Phase 2 HumanPoseProvider + PoseSkeletonRenderer
+ * Coordinates Phase 1 CameraManager + Phase 2 HumanPoseProvider + Phase 3 MotionEngine + PoseSkeletonRenderer
  * without touching TrackingEngine.
  */
 export class HumanVisionController {
   private readonly cameraManager = new CameraManager();
   private readonly poseProvider: HumanPoseProvider;
+  private readonly motionEngine: MotionEngine;
   private readonly renderer: PoseSkeletonRenderer;
 
   private activeVideo: HTMLVideoElement | null = null;
@@ -31,14 +38,20 @@ export class HumanVisionController {
   private latestFrame: PoseFrame | null = null;
   private listeners = new Set<HumanTelemetryListener>();
 
-  constructor(canvas: HTMLCanvasElement, poseProvider?: HumanPoseProvider) {
+  constructor(
+    canvas: HTMLCanvasElement,
+    poseProvider?: HumanPoseProvider,
+    motionEngine?: MotionEngine
+  ) {
     this.renderer = new PoseSkeletonRenderer(canvas);
     this.poseProvider = poseProvider ?? new HumanPoseProvider({ mirrored: true });
+    this.motionEngine = motionEngine ?? new MotionEngine();
 
     this.cameraManager.subscribeStatus((status) => {
       if (status.connectionState === "disconnected") {
         this.stopLoop();
         this.poseProvider.resetState();
+        this.motionEngine.reset();
         this.latestFrame = null;
         this.renderCurrent();
         this.emit();
@@ -50,13 +63,25 @@ export class HumanVisionController {
     return this.cameraManager;
   }
 
+  public getMotionEngine(): MotionEngine {
+    return this.motionEngine;
+  }
+
+  public getMotionState(): ContinuousMotionState {
+    return this.motionEngine.getState();
+  }
+
   public getTelemetry(): PoseTelemetry {
     return this.poseProvider.getTelemetry();
   }
 
   public subscribe(listener: HumanTelemetryListener): () => void {
     this.listeners.add(listener);
-    listener(this.poseProvider.getTelemetry(), this.latestFrame);
+    listener(
+      this.poseProvider.getTelemetry(),
+      this.latestFrame,
+      this.motionEngine.getState()
+    );
     return () => {
       this.listeners.delete(listener);
     };
@@ -79,6 +104,7 @@ export class HumanVisionController {
     const status = await this.cameraManager.start(videoEl, resolution);
     if (status.active) {
       this.poseProvider.resetState();
+      this.motionEngine.reset();
       this.latestFrame = null;
       this.startLoop(videoEl);
     }
@@ -91,6 +117,7 @@ export class HumanVisionController {
     this.stopLoop();
     this.cameraManager.stop();
     this.poseProvider.resetState();
+    this.motionEngine.reset();
     this.latestFrame = null;
     this.renderCurrent();
     this.emit();
@@ -122,6 +149,7 @@ export class HumanVisionController {
       const frame = this.poseProvider.processVideoFrame(video, ts);
       if (frame) {
         this.latestFrame = frame;
+        this.motionEngine.processPoseFrame(frame);
       }
       this.renderCurrent();
       this.emit();
@@ -173,8 +201,9 @@ export class HumanVisionController {
 
   private emit(): void {
     const tele = this.poseProvider.getTelemetry();
+    const motion = this.motionEngine.getState();
     for (const listener of this.listeners) {
-      listener(tele, this.latestFrame);
+      listener(tele, this.latestFrame, motion);
     }
   }
 }

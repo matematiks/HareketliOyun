@@ -76,14 +76,17 @@ humanVision.getCameraManager().subscribeStatus((status) => {
   }
 });
 
-humanVision.subscribe((tele) => {
+humanVision.subscribe((tele, _frame, motion) => {
   if (tele.errorMessage) {
     poseTelemetryText.textContent = `Pose Error: ${tele.errorMessage}`;
     return;
   }
   const modelText = tele.modelReady ? tele.backend : "loading PoseLandmarker...";
   const lostText = tele.lostDurationMs !== null ? ` • Lost: ${tele.lostDurationMs}ms` : "";
-  poseTelemetryText.textContent = `Pose: ${tele.status.toUpperCase()} • Landmarks: ${tele.landmarkCount}/33 • Vis: ${Math.round(tele.averageVisibility * 100)}% • FPS: ${tele.fps} • Time: ${tele.processingTimeMs.toFixed(1)}ms (P95: ${tele.p95ProcessingTimeMs.toFixed(1)}ms) • Drop: ${tele.droppedFrames}${lostText} • ${modelText}`;
+  const centerText = motion.bodyCenter
+    ? ` • Center: (${motion.bodyCenter.x.toFixed(2)}, ${motion.bodyCenter.y.toFixed(2)})`
+    : "";
+  poseTelemetryText.textContent = `Pose: ${motion.trackingStatus.toUpperCase()} • Valid Joints: ${motion.validJointCount}/33 • Vis: ${Math.round(tele.averageVisibility * 100)}% • FPS: ${tele.fps} • Pose: ${tele.processingTimeMs.toFixed(1)}ms (P95: ${tele.p95ProcessingTimeMs.toFixed(1)}ms) • Motion: ${motion.processingTimeMs.toFixed(2)}ms • Drop: ${tele.droppedFrames}${centerText}${lostText} • ${modelText}`;
 });
 
 const syncModeUi = () => {
