@@ -1,3 +1,5 @@
+import type { MotionFilterProfileName } from "./MotionProfiles.ts";
+import { getMotionFilterProfile } from "./MotionProfiles.ts";
 import type { PoseLandmarkName, PoseTrackingStatus } from "./PoseTypes.ts";
 
 export const MOTION_API_VERSION = "0.1.0" as const;
@@ -72,8 +74,11 @@ export interface FilterConfig {
 
 export interface MotionEngineConfig {
   playerId: string;
+  profile: MotionFilterProfileName;
+  filteringEnabled: boolean;
   minLandmarkConfidence: number;
   xyFilter: FilterConfig;
+  limbXyFilter: FilterConfig;
   zFilter: FilterConfig;
   /** Minimum dt (ms) required before computing velocity (prevents near-zero division spikes) */
   minValidDtMs: number;
@@ -83,15 +88,21 @@ export interface MotionEngineConfig {
   velocitySmoothingAlpha: number;
 }
 
-export function createDefaultMotionEngineConfig(): MotionEngineConfig {
+export function createDefaultMotionEngineConfig(
+  profileName: MotionFilterProfileName = "action"
+): MotionEngineConfig {
+  const profile = getMotionFilterProfile(profileName);
   return {
     playerId: "player-1",
+    profile: profile.name,
+    filteringEnabled: profile.filteringEnabled,
     minLandmarkConfidence: 0.35,
-    xyFilter: { minCutoff: 1.4, beta: 0.08, dCutoff: 1.0 },
-    zFilter: { minCutoff: 1.0, beta: 0.03, dCutoff: 1.0 },
+    xyFilter: profile.xyFilter,
+    limbXyFilter: profile.limbXyFilter,
+    zFilter: profile.zFilter,
     minValidDtMs: 1,
     maxValidDtMs: 250,
-    velocitySmoothingAlpha: 0.45,
+    velocitySmoothingAlpha: profile.velocitySmoothingAlpha,
   };
 }
 

@@ -13,6 +13,10 @@ import {
   type NormalizedPoint,
 } from "./MotionOutputAPI.ts";
 import {
+  getMotionFilterProfile,
+  type MotionFilterProfileName,
+} from "./MotionProfiles.ts";
+import {
   POSE_LANDMARK_NAMES,
   type PoseFrame,
   type PoseLandmark,
@@ -20,6 +24,7 @@ import {
 } from "./PoseTypes.ts";
 
 interface JointTracker {
+  isLimb: boolean;
   fx: OneEuroFilter;
   fy: OneEuroFilter;
   fz: OneEuroFilter;
@@ -27,6 +32,11 @@ interface JointTracker {
   prevTimestamp: number | null;
   prevPosition: NormalizedPoint | null;
   prevVelocity: MotionVelocity;
+}
+
+function isLimbLandmarkIndex(index: number): boolean {
+  // Elbows/wrists/hand refs (13..22) and knees/ankles/feet (25..32)
+  return (index >= 13 && index <= 22) || (index >= 25 && index <= 32);
 }
 
 export type MotionStateListener = (state: ContinuousMotionState) => void;
@@ -53,21 +63,58 @@ export class MotionEngine {
   private listeners = new Set<MotionStateListener>();
 
   constructor(partialConfig?: Partial<MotionEngineConfig>) {
-    const defaults = createDefaultMotionEngineConfig();
+    const defaults = createDefaultMotionEngineConfig(
+      partialConfig?.profile ?? "action"
+    );
     this.config = {
       ...defaults,
       ...partialConfig,
       xyFilter: { ...defaults.xyFilter, ...partialConfig?.xyFilter },
+      limbXyFilter: {
+        ...(partialConfig?.xyFilter ?? defaults.limbXyFilter),
+        ...partialConfig?.limbXyFilter,
+      },
       zFilter: { ...defaults.zFilter, ...partialConfig?.zFilter },
     };
     this.initTrackers();
     this.latestState = this.createEmptyState(0, 0, true, "initializing", 0);
   }
 
+  public getProfileName(): MotionFilterProfileName {
+    return this.config.profile;
+  }
+
+  /**
+   * Switches filter profile live at runtime without dropping tracking or resetting state.
+   */
+  public setProfile(profileName: MotionFilterProfileName): void {
+    const profile = getMotionFilterProfile(profileName);
+    this.config = {
+      ...this.config,
+      profile: profile.name,
+      filteringEnabled: profile.filteringEnabled,
+      xyFilter: profile.xyFilter,
+      limbXyFilter: profile.limbXyFilter,
+      zFilter: profile.zFilter,
+      velocitySmoothingAlpha: profile.velocitySmoothingAlpha,
+    };
+    for (const tracker of this.jointTrackers) {
+      const xy = tracker.isLimb ? profile.limbXyFilter : profile.xyFilter;
+      tracker.fx.setParameters(xy.minCutoff, xy.beta, xy.dCutoff);
+      tracker.fy.setParameters(xy.minCutoff, xy.beta, xy.dCutoff);
+      tracker.fz.setParameters(
+        profile.zFilter.minCutoff,
+        profile.zFilter.beta,
+        profile.zFilter.dCutoff
+      );
+    }
+  }
+
   public getConfig(): MotionEngineConfig {
     return {
       ...this.config,
       xyFilter: { ...this.config.xyFilter },
+      limbXyFilter: { ...this.config.limbXyFilter },
       zFilter: { ...this.config.zFilter },
     };
   }
@@ -77,10 +124,14 @@ export class MotionEngine {
       ...this.config,
       ...partial,
       xyFilter: { ...this.config.xyFilter, ...partial.xyFilter },
+      limbXyFilter: {
+        ...(partial.xyFilter ?? this.config.limbXyFilter),
+        ...partial.limbXyFilter,
+      },
       zFilter: { ...this.config.zFilter, ...partial.zFilter },
     };
     // Re-initialize filters when filter tuning changes so parameters take effect cleanly.
-    if (partial.xyFilter || partial.zFilter) {
+    if (partial.xyFilter || partial.limbXyFilter || partial.zFilter) {
       this.initTrackers();
     }
   }
@@ -184,16 +235,21 @@ export class MotionEngine {
   }
 
   private initTrackers(): void {
-    const { xyFilter, zFilter } = this.config;
-    this.jointTrackers = POSE_LANDMARK_NAMES.map(() => ({
-      fx: new OneEuroFilter(xyFilter.minCutoff, xyFilter.beta, xyFilter.dCutoff),
-      fy: new OneEuroFilter(xyFilter.minCutoff, xyFilter.beta, xyFilter.dCutoff),
-      fz: new OneEuroFilter(zFilter.minCutoff, zFilter.beta, zFilter.dCutoff),
-      wasValid: false,
-      prevTimestamp: null,
-      prevPosition: null,
-      prevVelocity: { vx: 0, vy: 0, vz: 0 },
-    }));
+    const { xyFilter, limbXyFilter, zFilter } = this.config;
+    this.jointTrackers = POSE_LANDMARK_NAMES.map((_, index) => {
+      const isLimb = isLimbLandmarkIndex(index);
+      const xy = isLimb ? limbXyFilter : xyFilter;
+      return {
+        isLimb,
+        fx: new OneEuroFilter(xy.minCutoff, xy.beta, xy.dCutoff),
+        fy: new OneEuroFilter(xy.minCutoff, xy.beta, xy.dCutoff),
+        fz: new OneEuroFilter(zFilter.minCutoff, zFilter.beta, zFilter.dCutoff),
+        wasValid: false,
+        prevTimestamp: null,
+        prevPosition: null,
+        prevVelocity: { vx: 0, vy: 0, vz: 0 },
+      };
+    });
   }
 
   private resetJointTracker(tracker: JointTracker): void {
@@ -260,12 +316,19 @@ export class MotionEngine {
     const clampedY = clamp01(raw.y);
     const clampedZ = Number.isFinite(raw.z) ? raw.z : 0;
 
-    const filteredPos: NormalizedPoint = {
-      x: round4(clamp01(tracker.fx.filter(clampedX, timestamp))),
-      y: round4(clamp01(tracker.fy.filter(clampedY, timestamp))),
-      z: round4(tracker.fz.filter(clampedZ, timestamp)),
-      confidence: round4(confidence),
-    };
+    const filteredPos: NormalizedPoint = this.config.filteringEnabled
+      ? {
+          x: round4(clamp01(tracker.fx.filter(clampedX, timestamp))),
+          y: round4(clamp01(tracker.fy.filter(clampedY, timestamp))),
+          z: round4(tracker.fz.filter(clampedZ, timestamp)),
+          confidence: round4(confidence),
+        }
+      : {
+          x: round4(clampedX),
+          y: round4(clampedY),
+          z: round4(clampedZ),
+          confidence: round4(confidence),
+        };
 
     let velocity: MotionVelocity = { vx: 0, vy: 0, vz: 0 };
     if (

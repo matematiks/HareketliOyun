@@ -15,6 +15,12 @@ export class OneEuroFilter {
     this.dCutoff = dCutoff;
   }
 
+  public setParameters(minCutoff: number, beta: number, dCutoff: number): void {
+    this.minCutoff = minCutoff;
+    this.beta = beta;
+    this.dCutoff = dCutoff;
+  }
+
   public reset(): void {
     this.prevValue = null;
     this.prevDerivative = 0;

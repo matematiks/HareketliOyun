@@ -25,9 +25,17 @@
             <option value="human-pose" selected>Human Pose (v0.1)</option>
             <option value="object-tracking">Object Tracking (Legacy)</option>
           </select>
+          <select id="set-motion-profile" class="btn" aria-label="Motion Profile">
+            <option value="action" selected>Profile: Action (Low Latency)</option>
+            <option value="balanced">Profile: Balanced</option>
+            <option value="raw">Profile: Raw (No Filter)</option>
+          </select>
+          <button id="btn-benchmark" class="btn">Run 10s Benchmark</button>
         </div>
         <p id="camera-status-text" class="subtitle" style="margin: 6px 0 2px;">Camera: Idle</p>
         <p id="pose-telemetry-text" class="subtitle mono" style="margin: 0 0 2px;">Pose: initializing • Model: loading...</p>
+        <p id="quality-telemetry-text" class="subtitle mono" style="margin: 0 0 2px;">Pipeline (capture→render-submit): —</p>
+        <p id="benchmark-result-text" class="subtitle mono" style="margin: 0 0 2px;"></p>
         <p class="subtitle" style="margin: 0 0 8px;">Fixed Framing: Digital zoom &amp; auto-framing are disabled. On macOS, ensure Video Effects → Center Stage is OFF if available.</p>
 
         <div class="stage-grid">

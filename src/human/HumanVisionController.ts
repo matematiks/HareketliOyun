@@ -3,6 +3,11 @@ import type { ResolutionPreset } from "../core/TrackingConfig.ts";
 import { HumanPoseProvider } from "./HumanPoseProvider.ts";
 import { MotionEngine } from "./MotionEngine.ts";
 import type { ContinuousMotionState } from "./MotionOutputAPI.ts";
+import type { MotionFilterProfileName } from "./MotionProfiles.ts";
+import {
+  MotionQualityMonitor,
+  type MotionQualitySummary,
+} from "./MotionQualityMonitor.ts";
 import { PoseSkeletonRenderer } from "./PoseSkeletonRenderer.ts";
 import type { PoseFrame, PoseTelemetry } from "./PoseTypes.ts";
 
@@ -16,18 +21,21 @@ type VideoFrameCallbackVideo = HTMLVideoElement & {
 export type HumanTelemetryListener = (
   telemetry: PoseTelemetry,
   frame: PoseFrame | null,
-  motionState: ContinuousMotionState
+  motionState: ContinuousMotionState,
+  quality: MotionQualitySummary
 ) => void;
 
 /**
- * Coordinates Phase 1 CameraManager + Phase 2 HumanPoseProvider + Phase 3 MotionEngine + PoseSkeletonRenderer
+ * Coordinates Phase 1 CameraManager + Phase 2 HumanPoseProvider + Phase 3 MotionEngine + Phase 5 QualityMonitor
  * without touching TrackingEngine.
  */
 export class HumanVisionController {
   private readonly cameraManager = new CameraManager();
   private readonly poseProvider: HumanPoseProvider;
   private readonly motionEngine: MotionEngine;
+  private readonly qualityMonitor = new MotionQualityMonitor(180);
   private readonly renderer: PoseSkeletonRenderer;
+  private avatarRenderTimeGetter: () => number = () => 0;
 
   private activeVideo: HTMLVideoElement | null = null;
   private running = false;
@@ -52,11 +60,29 @@ export class HumanVisionController {
         this.stopLoop();
         this.poseProvider.resetState();
         this.motionEngine.reset();
+        this.qualityMonitor.reset();
         this.latestFrame = null;
         this.renderCurrent();
         this.emit();
       }
     });
+  }
+
+  public setAvatarRenderTimeGetter(getter: () => number): void {
+    this.avatarRenderTimeGetter = getter;
+  }
+
+  public setMotionProfile(profile: MotionFilterProfileName): void {
+    this.motionEngine.setProfile(profile);
+    this.emit();
+  }
+
+  public getMotionProfile(): MotionFilterProfileName {
+    return this.motionEngine.getProfileName();
+  }
+
+  public getQualitySummary(): MotionQualitySummary {
+    return this.qualityMonitor.getSummary();
   }
 
   public getCameraManager(): CameraManager {
@@ -80,7 +106,8 @@ export class HumanVisionController {
     listener(
       this.poseProvider.getTelemetry(),
       this.latestFrame,
-      this.motionEngine.getState()
+      this.motionEngine.getState(),
+      this.qualityMonitor.getSummary()
     );
     return () => {
       this.listeners.delete(listener);
@@ -105,6 +132,7 @@ export class HumanVisionController {
     if (status.active) {
       this.poseProvider.resetState();
       this.motionEngine.reset();
+      this.qualityMonitor.reset();
       this.latestFrame = null;
       this.startLoop(videoEl);
     }
@@ -118,6 +146,7 @@ export class HumanVisionController {
     this.cameraManager.stop();
     this.poseProvider.resetState();
     this.motionEngine.reset();
+    this.qualityMonitor.reset();
     this.latestFrame = null;
     this.renderCurrent();
     this.emit();
@@ -146,12 +175,22 @@ export class HumanVisionController {
 
     const processTick = (ts: number) => {
       if (!this.running || myGen !== this.loopGeneration) return;
+      const tickStartMs = performance.now();
       const frame = this.poseProvider.processVideoFrame(video, ts);
       if (frame) {
         this.latestFrame = frame;
-        this.motionEngine.processPoseFrame(frame);
+        const motionState = this.motionEngine.processPoseFrame(frame);
+        this.renderCurrent();
+        const pipelineLatencyMs = performance.now() - tickStartMs;
+        this.qualityMonitor.recordSample(motionState, {
+          pipelineLatencyMs,
+          poseProcessingMs: frame.processingTimeMs,
+          avatarProcessingMs: this.avatarRenderTimeGetter(),
+          droppedFrames: this.poseProvider.getTelemetry().droppedFrames,
+        });
+      } else {
+        this.renderCurrent();
       }
-      this.renderCurrent();
       this.emit();
     };
 
@@ -202,8 +241,9 @@ export class HumanVisionController {
   private emit(): void {
     const tele = this.poseProvider.getTelemetry();
     const motion = this.motionEngine.getState();
+    const quality = this.qualityMonitor.getSummary();
     for (const listener of this.listeners) {
-      listener(tele, this.latestFrame, motion);
+      listener(tele, this.latestFrame, motion, quality);
     }
   }
 }

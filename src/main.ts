@@ -14,6 +14,11 @@ import {
 } from "./debug/TestScenarios.ts";
 import { AvatarEngine } from "./avatar/AvatarEngine.ts";
 import { HumanVisionController } from "./human/HumanVisionController.ts";
+import {
+  formatBenchmarkReport,
+  MotionBenchmarkRecorder,
+} from "./human/MotionBenchmark.ts";
+import type { MotionFilterProfileName } from "./human/MotionProfiles.ts";
 
 const engine = new TrackingEngine();
 void engine.initializeRuntime();
@@ -29,6 +34,7 @@ const preview = new CameraPreview(previewCanvas);
 const telemetryPanel = new TelemetryPanel(telemetryRoot);
 const humanVision = new HumanVisionController(previewCanvas);
 const avatarEngine = new AvatarEngine(avatarCanvas);
+humanVision.setAvatarRenderTimeGetter(() => avatarEngine.getLastRenderTimeMs());
 void humanVision.initializeModel();
 
 // Avatar consumes ONLY MotionOutputAPI (ContinuousMotionState)
@@ -59,8 +65,14 @@ const btnStop = document.getElementById("btn-stop-cam") as HTMLButtonElement;
 const btnReEnroll = document.getElementById("btn-re-enroll") as HTMLButtonElement;
 const btnSimToggle = document.getElementById("btn-sim-toggle") as HTMLButtonElement;
 const setVisionMode = document.getElementById("set-vision-mode") as HTMLSelectElement;
+const setMotionProfile = document.getElementById("set-motion-profile") as HTMLSelectElement;
+const btnBenchmark = document.getElementById("btn-benchmark") as HTMLButtonElement;
 const cameraStatusText = document.getElementById("camera-status-text") as HTMLElement;
 const poseTelemetryText = document.getElementById("pose-telemetry-text") as HTMLElement;
+const qualityTelemetryText = document.getElementById("quality-telemetry-text") as HTMLElement;
+const benchmarkResultText = document.getElementById("benchmark-result-text") as HTMLElement;
+
+const benchmarkRecorder = new MotionBenchmarkRecorder();
 
 const formatCameraStatus = (status: ReturnType<typeof engine.getCameraStatus>) => {
   if (status.active) {
@@ -90,9 +102,10 @@ humanVision.getCameraManager().subscribeStatus((status) => {
   }
 });
 
-humanVision.subscribe((tele, _frame, motion) => {
+humanVision.subscribe((tele, _frame, motion, quality) => {
   if (tele.errorMessage) {
     poseTelemetryText.textContent = `Pose Error: ${tele.errorMessage}`;
+    qualityTelemetryText.textContent = "Pipeline (capture→render-submit): —";
     return;
   }
   const modelText = tele.modelReady ? tele.backend : "loading PoseLandmarker...";
@@ -100,15 +113,38 @@ humanVision.subscribe((tele, _frame, motion) => {
   const centerText = motion.bodyCenter
     ? ` • Center: (${motion.bodyCenter.x.toFixed(2)}, ${motion.bodyCenter.y.toFixed(2)})`
     : "";
-  const avatarText = ` • Avatar: ${avatarEngine.getLastRenderTimeMs().toFixed(2)}ms`;
-  poseTelemetryText.textContent = `Pose: ${motion.trackingStatus.toUpperCase()} • Valid Joints: ${motion.validJointCount}/33 • Vis: ${Math.round(tele.averageVisibility * 100)}% • FPS: ${tele.fps} • Pose: ${tele.processingTimeMs.toFixed(1)}ms (P95: ${tele.p95ProcessingTimeMs.toFixed(1)}ms) • Motion: ${motion.processingTimeMs.toFixed(2)}ms${avatarText} • Drop: ${tele.droppedFrames}${centerText}${lostText} • ${modelText}`;
+  const profileLabel = humanVision.getMotionProfile().toUpperCase();
+  poseTelemetryText.textContent = `Profile: ${profileLabel} • Pose: ${motion.trackingStatus.toUpperCase()} • Valid Joints: ${motion.validJointCount}/33 • Vis: ${Math.round(tele.averageVisibility * 100)}% • FPS: ${tele.fps}${centerText}${lostText} • ${modelText}`;
+
+  const lostInfo =
+    quality.activeLostDurationMs !== null
+      ? `Lost: ${quality.activeLostDurationMs}ms`
+      : quality.totalLostDurationMs !== null
+        ? `LostTotal: ${quality.totalLostDurationMs}ms | ReacqLock: ${quality.reacquireLockMs ?? "—"}ms`
+        : "LostTotal: — | ReacqLock: —";
+  qualityTelemetryText.textContent = `Pipeline (capture→render-submit): ${quality.pipelineLatencyMs.toFixed(1)}ms (P50: ${quality.p50PipelineLatencyMs.toFixed(1)}ms, P95: ${quality.p95PipelineLatencyMs.toFixed(1)}ms) • Pose: ${quality.poseProcessingMs.toFixed(1)}ms (P50: ${quality.p50PoseMs.toFixed(1)}, P95: ${quality.p95PoseMs.toFixed(1)}) • Motion: ${quality.motionProcessingMs.toFixed(2)}ms • Avatar: ${quality.avatarProcessingMs.toFixed(2)}ms • Stat 2nd-Diff: ${quality.stationaryJitterMilli.toFixed(2)}‰ (P95: ${quality.p95JitterMilli.toFixed(2)}‰) • ${lostInfo} • Drop: ${quality.droppedFrames}`;
+
+  if (benchmarkRecorder.isRunning()) {
+    const now = performance.now();
+    const pct = Math.round(benchmarkRecorder.getProgress(now) * 100);
+    btnBenchmark.textContent = `Recording... ${pct}%`;
+    const report = benchmarkRecorder.record(now, tele.fps, quality);
+    if (report) {
+      btnBenchmark.textContent = "Run 10s Benchmark";
+      benchmarkResultText.textContent = `Benchmark Result → ${formatBenchmarkReport(report)}`;
+    }
+  }
 });
 
 const syncModeUi = () => {
   const isHuman = activeVisionMode === "human-pose";
   btnReEnroll.hidden = isHuman;
   btnSimToggle.hidden = isHuman;
+  setMotionProfile.hidden = !isHuman;
+  btnBenchmark.hidden = !isHuman;
   poseTelemetryText.hidden = !isHuman;
+  qualityTelemetryText.hidden = !isHuman;
+  benchmarkResultText.hidden = !isHuman;
   avatarWrap.hidden = !isHuman;
   if (isHuman) {
     humanVision.renderIdle();
@@ -118,6 +154,27 @@ const syncModeUi = () => {
   }
 };
 syncModeUi();
+
+setMotionProfile.addEventListener("change", () => {
+  humanVision.setMotionProfile(setMotionProfile.value as MotionFilterProfileName);
+});
+
+btnBenchmark.addEventListener("click", () => {
+  if (benchmarkRecorder.isRunning()) {
+    benchmarkRecorder.cancel();
+    btnBenchmark.textContent = "Run 10s Benchmark";
+    return;
+  }
+  const summary = humanVision.getQualitySummary();
+  benchmarkRecorder.start(
+    humanVision.getMotionProfile(),
+    performance.now(),
+    summary.droppedFrames,
+    10000
+  );
+  benchmarkResultText.textContent = `Recording ${humanVision.getMotionProfile().toUpperCase()} benchmark for 10s (stand still, then kick/jump)...`;
+  btnBenchmark.textContent = "Recording... 0%";
+});
 
 setVisionMode.addEventListener("change", () => {
   const nextMode = setVisionMode.value as VisionMode;
