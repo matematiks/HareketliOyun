@@ -260,7 +260,10 @@ export class AvatarRenderer {
 
     ctx.fillStyle = statusColor;
     ctx.font = "700 13px Inter, system-ui, sans-serif";
-    ctx.fillText(`AVATAR MIRROR: ${pose.trackingStatus.toUpperCase()}`, 20, 30);
+    const statusLabel = pose.reacquireBlendActive
+      ? `${pose.trackingStatus.toUpperCase()} (BLEND)`
+      : pose.trackingStatus.toUpperCase();
+    ctx.fillText(`AVATAR MIRROR: ${statusLabel}`, 20, 30);
 
     ctx.fillStyle = "#cbd5e1";
     ctx.font = "500 11px Inter, system-ui, sans-serif";

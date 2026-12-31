@@ -35,27 +35,51 @@ const AVATAR_JOINT_NAMES: readonly PoseLandmarkName[] = [
   "right_foot_index",
 ];
 
-interface HeldJointRecord {
+const PARENT_REQUIREMENTS: ReadonlyArray<
+  readonly [child: PoseLandmarkName, parent: PoseLandmarkName]
+> = [
+  ["left_index", "left_wrist"],
+  ["left_pinky", "left_wrist"],
+  ["left_thumb", "left_wrist"],
+  ["right_index", "right_wrist"],
+  ["right_pinky", "right_wrist"],
+  ["right_thumb", "right_wrist"],
+  ["left_heel", "left_ankle"],
+  ["left_foot_index", "left_ankle"],
+  ["right_heel", "right_ankle"],
+  ["right_foot_index", "right_ankle"],
+];
+
+interface JointMemory {
   normX: number;
   normY: number;
   confidence: number;
   lastSeenAt: number;
+  wasFresh: boolean;
+  expired: boolean;
+  blendOriginX: number;
+  blendOriginY: number;
+  blendStartedAt: number | null;
 }
 
 /**
  * Pure mapper converting MotionOutputAPI ContinuousMotionState into 2D stickman canvas joints.
- * Gracefully holds temporarily dropped joints for a bounded window so limbs never jump uncontrollably.
+ * - Gracefully holds temporarily dropped joints for a bounded window so limbs never jump to (0,0).
+ * - Smoothly blends reacquired joints over reacquireBlendMs without adding lag to continuous tracking.
+ * - Enforces parent-child joint consistency and smoothed head radius.
  */
 export class AvatarPoseMapper {
   private readonly config: AvatarMapperConfig;
-  private heldJoints = new Map<PoseLandmarkName, HeldJointRecord>();
+  private jointMemory = new Map<PoseLandmarkName, JointMemory>();
+  private smoothedHeadRadius: number | null = null;
 
   constructor(partialConfig?: Partial<AvatarMapperConfig>) {
     this.config = { ...createDefaultAvatarMapperConfig(), ...partialConfig };
   }
 
   public reset(): void {
-    this.heldJoints.clear();
+    this.jointMemory.clear();
+    this.smoothedHeadRadius = null;
   }
 
   public map(
@@ -67,31 +91,85 @@ export class AvatarPoseMapper {
     const padY = canvasHeight * this.config.stagePadding;
     const usableW = Math.max(1, canvasWidth - padX * 2);
     const usableH = Math.max(1, canvasHeight - padY * 2);
+    const ts = Number.isFinite(state.timestamp) ? state.timestamp : 0;
 
     const joints: Partial<Record<PoseLandmarkName, AvatarJointPoint>> = {};
     let freshJointCount = 0;
     let heldJointCount = 0;
+    let reacquireBlendActive = false;
 
     for (const name of AVATAR_JOINT_NAMES) {
       const joint = state.joints[name];
-      if (
-        joint &&
+      const hasValidCoords =
+        Boolean(joint) &&
         joint.valid &&
-        joint.position &&
-        joint.confidence >= this.config.minConfidence
-      ) {
-        const normX = joint.position.x;
-        const normY = joint.position.y;
-        this.heldJoints.set(name, {
-          normX,
-          normY,
+        joint.position !== null &&
+        Number.isFinite(joint.position.x) &&
+        Number.isFinite(joint.position.y) &&
+        joint.confidence >= this.config.minConfidence;
+
+      if (hasValidCoords && joint?.position) {
+        const targetX = joint.position.x;
+        const targetY = joint.position.y;
+        const prev = this.jointMemory.get(name);
+
+        let outX = targetX;
+        let outY = targetY;
+        let blendOriginX = targetX;
+        let blendOriginY = targetY;
+        let blendStartedAt: number | null = null;
+
+        if (prev) {
+          if (!prev.wasFresh && !prev.expired && this.config.reacquireBlendMs > 0) {
+            const jumpDist = Math.hypot(targetX - prev.normX, targetY - prev.normY);
+            if (jumpDist >= this.config.reacquireBlendMinJump) {
+              const dtStep = Math.max(16, Math.min(this.config.reacquireBlendMs * 0.4, ts - prev.lastSeenAt));
+              blendOriginX = prev.normX;
+              blendOriginY = prev.normY;
+              blendStartedAt = ts - dtStep;
+            }
+          } else if (prev.blendStartedAt !== null && this.config.reacquireBlendMs > 0) {
+            const elapsed = Math.max(0, ts - prev.blendStartedAt);
+            if (elapsed < this.config.reacquireBlendMs) {
+              blendOriginX = prev.blendOriginX;
+              blendOriginY = prev.blendOriginY;
+              blendStartedAt = prev.blendStartedAt;
+            }
+          }
+
+          if (blendStartedAt !== null) {
+            const rawT = Math.max(
+              0,
+              Math.min(1, (ts - blendStartedAt) / this.config.reacquireBlendMs)
+            );
+            // Ease-out quadratic for snappy settle without abrupt jump
+            const t = 1 - (1 - rawT) * (1 - rawT);
+            outX = blendOriginX + (targetX - blendOriginX) * t;
+            outY = blendOriginY + (targetY - blendOriginY) * t;
+            if (rawT < 1) {
+              reacquireBlendActive = true;
+            } else {
+              blendStartedAt = null;
+            }
+          }
+        }
+
+        this.jointMemory.set(name, {
+          normX: outX,
+          normY: outY,
           confidence: joint.confidence,
-          lastSeenAt: state.timestamp,
+          lastSeenAt: ts,
+          wasFresh: true,
+          expired: false,
+          blendOriginX,
+          blendOriginY,
+          blendStartedAt,
         });
+
         joints[name] = {
           name,
-          x: padX + normX * usableW,
-          y: padY + normY * usableH,
+          x: padX + outX * usableW,
+          y: padY + outY * usableH,
           alpha: Math.max(0.45, Math.min(1, joint.confidence)),
           fresh: true,
         };
@@ -99,11 +177,14 @@ export class AvatarPoseMapper {
         continue;
       }
 
-      const held = this.heldJoints.get(name);
+      const held = this.jointMemory.get(name);
       if (held) {
-        const ageMs = state.timestamp - held.lastSeenAt;
-        if (ageMs >= 0 && ageMs <= this.config.jointHoldMs) {
-          const decay = 1 - ageMs / this.config.jointHoldMs;
+        const ageMs = Math.max(0, ts - held.lastSeenAt);
+        if (ageMs <= this.config.jointHoldMs) {
+          const decay = 1 - ageMs / Math.max(1, this.config.jointHoldMs);
+          held.wasFresh = false;
+          held.expired = false;
+          held.blendStartedAt = null;
           joints[name] = {
             name,
             x: padX + held.normX * usableW,
@@ -113,8 +194,23 @@ export class AvatarPoseMapper {
           };
           heldJointCount += 1;
         } else {
-          this.heldJoints.delete(name);
+          // Expired cleanly: mark expired so reappearance starts directly at the new pose without sliding from stale history.
+          held.wasFresh = false;
+          held.expired = true;
+          held.blendStartedAt = null;
         }
+      }
+    }
+
+    // Enforce parent-child consistency so orphaned hand/foot dots never float disconnected
+    for (const [child, parent] of PARENT_REQUIREMENTS) {
+      if (joints[child] && !joints[parent]) {
+        if (joints[child]!.fresh) {
+          freshJointCount = Math.max(0, freshJointCount - 1);
+        } else {
+          heldJointCount = Math.max(0, heldJointCount - 1);
+        }
+        delete joints[child];
       }
     }
 
@@ -125,7 +221,7 @@ export class AvatarPoseMapper {
     );
 
     return {
-      timestamp: state.timestamp,
+      timestamp: ts,
       trackingStatus: state.trackingStatus,
       mirrored: state.coordinateSpace.mirrored,
       headRadius,
@@ -133,6 +229,7 @@ export class AvatarPoseMapper {
       joints,
       freshJointCount,
       heldJointCount,
+      reacquireBlendActive,
     };
   }
 
@@ -147,13 +244,20 @@ export class AvatarPoseMapper {
     const lEar = joints.left_ear;
     const rEar = joints.right_ear;
 
-    let headRadius = Math.max(14, Math.min(canvasWidth, canvasHeight) * 0.055);
-    if (lEar && rEar) {
-      headRadius = Math.max(12, Math.min(48, Math.hypot(lEar.x - rEar.x, lEar.y - rEar.y) * 0.62));
-    } else if (lShoulder && rShoulder) {
+    let targetRadius = Math.max(14, Math.min(canvasWidth, canvasHeight) * 0.055);
+    if (lShoulder && rShoulder) {
       const shoulderDist = Math.hypot(lShoulder.x - rShoulder.x, lShoulder.y - rShoulder.y);
-      headRadius = Math.max(12, Math.min(46, shoulderDist * 0.28));
+      targetRadius = Math.max(14, Math.min(46, shoulderDist * 0.28));
+    } else if (lEar && rEar) {
+      targetRadius = Math.max(14, Math.min(46, Math.hypot(lEar.x - rEar.x, lEar.y - rEar.y) * 0.62));
     }
+
+    if (this.smoothedHeadRadius === null) {
+      this.smoothedHeadRadius = targetRadius;
+    } else {
+      this.smoothedHeadRadius = this.smoothedHeadRadius * 0.75 + targetRadius * 0.25;
+    }
+    const headRadius = Number(this.smoothedHeadRadius.toFixed(2));
 
     if (nose) {
       return {
