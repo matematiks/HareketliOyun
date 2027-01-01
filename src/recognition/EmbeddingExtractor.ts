@@ -6,8 +6,7 @@ export interface EmbeddingStatus {
   error: string | null;
 }
 
-const MEDIAPIPE_WASM_ROOT =
-  "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.22-rc.20250304/wasm";
+const MEDIAPIPE_WASM_ROOT = "/mediapipe/wasm";
 const MEDIAPIPE_WASM_ASSETS = [
   `${MEDIAPIPE_WASM_ROOT}/vision_wasm_internal.js`,
   `${MEDIAPIPE_WASM_ROOT}/vision_wasm_internal.wasm`,

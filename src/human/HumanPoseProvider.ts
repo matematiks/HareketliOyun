@@ -1,4 +1,10 @@
 import { FilesetResolver, PoseLandmarker } from "@mediapipe/tasks-vision";
+import {
+  LOCAL_MEDIAPIPE_WASM_ROOT,
+  LOCAL_POSE_MODEL_PATH,
+  MEDIAPIPE_PINNED_VERSION,
+  verifyAndResolveLocalPoseAssets,
+} from "./MediaPipeAssets.ts";
 import { PoseStateMachine } from "./PoseStateMachine.ts";
 import {
   POSE_LANDMARK_NAMES,
@@ -8,11 +14,6 @@ import {
   type PoseTelemetry,
   type RawPoseLandmark,
 } from "./PoseTypes.ts";
-
-const MEDIAPIPE_WASM_ROOT =
-  "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.22-rc.20250304/wasm";
-const POSE_LANDMARKER_LITE_MODEL =
-  "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task";
 
 const CORE_BODY_INDICES = [11, 12, 13, 14, 15, 16, 23, 24, 25, 26, 27, 28];
 
@@ -44,6 +45,7 @@ export class HumanPoseProvider {
   private lastVideoTimestamp = -Infinity;
   private backendLabel = "uninitialized";
   private errorMessage: string | null = null;
+  private modelObjectUrl: string | null = null;
 
   private droppedFrames = 0;
   private frameTimes: number[] = [];
@@ -88,12 +90,20 @@ export class HumanPoseProvider {
     this.errorMessage = null;
 
     try {
-      const vision = await FilesetResolver.forVisionTasks(MEDIAPIPE_WASM_ROOT);
+      const assets = await verifyAndResolveLocalPoseAssets(
+        LOCAL_MEDIAPIPE_WASM_ROOT,
+        LOCAL_POSE_MODEL_PATH
+      );
+      if (assets.objectUrlToRevoke) {
+        this.modelObjectUrl = assets.objectUrlToRevoke;
+      }
+
+      const vision = await FilesetResolver.forVisionTasks(assets.wasmRoot);
       const delegate = preferGpu ? "GPU" : "CPU";
       try {
         this.adapter = await PoseLandmarker.createFromOptions(vision, {
           baseOptions: {
-            modelAssetPath: POSE_LANDMARKER_LITE_MODEL,
+            modelAssetPath: assets.modelUrl,
             delegate,
           },
           runningMode: "VIDEO",
@@ -102,12 +112,12 @@ export class HumanPoseProvider {
           minPosePresenceConfidence: 0.5,
           minTrackingConfidence: 0.5,
         });
-        this.backendLabel = `MediaPipe PoseLandmarker (${delegate})`;
+        this.backendLabel = `MediaPipe ${MEDIAPIPE_PINNED_VERSION} (${delegate}, Local)`;
       } catch {
         // Fallback to CPU delegate if GPU/WebGL2 delegate fails (e.g. Safari/driver quirks)
         this.adapter = await PoseLandmarker.createFromOptions(vision, {
           baseOptions: {
-            modelAssetPath: POSE_LANDMARKER_LITE_MODEL,
+            modelAssetPath: assets.modelUrl,
             delegate: "CPU",
           },
           runningMode: "VIDEO",
@@ -116,7 +126,7 @@ export class HumanPoseProvider {
           minPosePresenceConfidence: 0.5,
           minTrackingConfidence: 0.5,
         });
-        this.backendLabel = "MediaPipe PoseLandmarker (CPU)";
+        this.backendLabel = `MediaPipe ${MEDIAPIPE_PINNED_VERSION} (CPU, Local)`;
       }
       this.stateMachine.reset("initializing");
     } catch (err) {
@@ -232,6 +242,10 @@ export class HumanPoseProvider {
     this.inFlight = false;
     this.adapter?.close();
     this.adapter = null;
+    if (this.modelObjectUrl && typeof URL !== "undefined") {
+      URL.revokeObjectURL(this.modelObjectUrl);
+      this.modelObjectUrl = null;
+    }
     this.stateMachine.reset("idle");
     this.listeners.clear();
   }
