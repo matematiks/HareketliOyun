@@ -371,12 +371,19 @@ function renderGuidedTestUi(): void {
   guidedStepBadge.textContent =
     view.stepNumber === 0 ? "Hazırlık" : `Adım ${view.stepNumber}/${view.totalSteps}`;
   guidedStepBadge.className = "calib-badge calib-waiting";
+  btnGuidedNext.textContent =
+    view.stage === "calibration"
+      ? "Kalibrasyonu Bitir"
+      : view.stage === "natural"
+        ? "Testi Bitir ve Raporla"
+        : "Sonraki Adım";
 
   guidedCounter.hidden = false;
   if (view.targetCount > 0) {
-    guidedCounter.textContent = `${view.detectedCount}/${view.targetCount} • ${view.remainingSec}s`;
+    guidedCounter.textContent = `Algılanan: ${view.detectedCount} (hedef: ${view.targetCount}) • ${view.elapsedSec}s`;
   } else {
-    guidedCounter.textContent = `${view.remainingSec}s`;
+    guidedCounter.textContent =
+      view.remainingSec > 0 ? `${view.remainingSec}s` : "Süre doldu (Sonraki'ye basın)";
   }
 
   if (view.lastFeedback) {
@@ -703,11 +710,19 @@ humanVision.subscribe((tele, frame, motion, quality) => {
   if (frame) {
     diagnosticRecorder.recordPoseFrame(frame);
   }
-  guidedTestRunner.updateTelemetry({
-    fps: tele.fps,
-    pipelineP95Ms: quality.p95PipelineLatencyMs,
-    loopError: humanVision.getLastLoopError(),
-  });
+  if (
+    guidedTestRunner.isRunning() &&
+    humanVision.getCameraManager().getStatus().active
+  ) {
+    guidedTestRunner.updateTelemetry({
+      fps: tele.fps > 0 ? tele.fps : undefined,
+      pipelineP95Ms:
+        quality.p95PipelineLatencyMs > 0
+          ? quality.p95PipelineLatencyMs
+          : undefined,
+      loopError: humanVision.getLastLoopError(),
+    });
+  }
   const modelText = tele.modelReady ? tele.backend : "loading PoseLandmarker...";
   const lostText = tele.lostDurationMs !== null ? ` • Lost: ${tele.lostDurationMs}ms` : "";
   const centerText = motion.bodyCenter

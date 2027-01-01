@@ -18,6 +18,7 @@ export interface GuidedActionResult {
   action: Exclude<MotionActionType, "JUMP">;
   detected: number;
   target: number;
+  durationMs: number;
   falseEvents: Record<string, number>;
   returnMoves: Record<string, number>;
 }
@@ -37,6 +38,7 @@ export interface GuidedTestView {
   instruction: string;
   hint: string;
   remainingSec: number;
+  elapsedSec: number;
   detectedCount: number;
   targetCount: number;
   lastFeedback: string | null;
@@ -97,8 +99,6 @@ const ACTION_STEPS: readonly ActionStepSpec[] = [
 const CALIBRATION_COUNTDOWN_SEC = 6;
 const CALIBRATION_LOCK_GRACE_MS = 2500;
 const ACTION_SETTLE_MS = 1200;
-const ACTION_STEP_TIMEOUT_MS = 40000;
-const ACTION_COMPLETION_PAUSE_MS = 900;
 const APPROACH_DURATION_MS = 12000;
 const NATURAL_DURATION_MS = 120000;
 
@@ -117,9 +117,9 @@ export class GuidedTestRunner {
   private stage: GuidedTestStageId = "idle";
   private stageStartedAtMs = 0;
   private settleUntilMs = 0;
-  private completePauseUntilMs: number | null = null;
   private calibrationCountdownDone = false;
   private calibrationEnoughTime = true;
+  private timerNoticeShown = false;
 
   private actionIndex = 0;
   private lastTargetMoveEndedAtMs = -Infinity;
@@ -148,15 +148,16 @@ export class GuidedTestRunner {
     this.stage = "calibration";
     this.stageStartedAtMs = nowMs;
     this.settleUntilMs = nowMs;
-    this.completePauseUntilMs = null;
     this.calibrationCountdownDone = false;
     this.calibrationEnoughTime = true;
+    this.timerNoticeShown = false;
     this.actionIndex = 0;
     this.lastTargetMoveEndedAtMs = -Infinity;
     this.results = ACTION_STEPS.map((s) => ({
       action: s.action,
       detected: 0,
       target: 5,
+      durationMs: 0,
       falseEvents: {},
       returnMoves: {},
     }));
@@ -168,12 +169,27 @@ export class GuidedTestRunner {
 
   public cancel(): void {
     this.stage = "idle";
-    this.completePauseUntilMs = null;
+    this.timerNoticeShown = false;
     this.lastFeedback = null;
   }
 
   public updateTelemetry(snapshot: Partial<GuidedTelemetrySnapshot>): void {
-    this.telemetry = { ...this.telemetry, ...snapshot };
+    const next: GuidedTelemetrySnapshot = { ...this.telemetry };
+    if (snapshot.resolution !== undefined && snapshot.resolution.length > 0) {
+      next.resolution = snapshot.resolution;
+    }
+    if (snapshot.fps !== undefined && snapshot.fps > 0) {
+      next.fps = snapshot.fps;
+    }
+    if (snapshot.pipelineP95Ms !== undefined && snapshot.pipelineP95Ms > 0) {
+      next.pipelineP95Ms = snapshot.pipelineP95Ms;
+    }
+    if (snapshot.loopError !== undefined) {
+      if (this.stage !== "completed" || snapshot.loopError !== null) {
+        next.loopError = snapshot.loopError;
+      }
+    }
+    this.telemetry = next;
   }
 
   public tick(
@@ -216,37 +232,31 @@ export class GuidedTestRunner {
       return { stageChanged: false };
     }
 
+    // Action steps never auto-advance by timer or rep count; user clicks Sonraki.
     if (this.isActionStage(this.stage)) {
-      if (this.completePauseUntilMs !== null) {
-        if (nowMs >= this.completePauseUntilMs) {
-          this.advanceFromActionStep(nowMs);
-          return { stageChanged: true };
-        }
-        return { stageChanged: false };
-      }
-
-      const elapsedMs = Math.max(0, nowMs - this.stageStartedAtMs);
-      if (elapsedMs >= ACTION_STEP_TIMEOUT_MS + ACTION_SETTLE_MS) {
-        this.advanceFromActionStep(nowMs);
-        return { stageChanged: true };
-      }
       return { stageChanged: false };
     }
 
     if (this.stage === "approach") {
-      if (nowMs - this.stageStartedAtMs >= APPROACH_DURATION_MS) {
-        this.enterNaturalStage(nowMs);
-        return { stageChanged: true };
+      if (
+        !this.timerNoticeShown &&
+        nowMs - this.stageStartedAtMs >= APPROACH_DURATION_MS
+      ) {
+        this.timerNoticeShown = true;
+        this.lastFeedback = "12 sn doldu — hazır olduğunuzda 'Sonraki Adım'a basın";
+        this.lastFeedbackKind = "ok";
       }
       return { stageChanged: false };
     }
 
     if (this.stage === "natural") {
-      if (nowMs - this.stageStartedAtMs >= NATURAL_DURATION_MS) {
-        this.stage = "completed";
-        this.lastFeedback = "Tüm adımlar tamamlandı!";
+      if (
+        !this.timerNoticeShown &&
+        nowMs - this.stageStartedAtMs >= NATURAL_DURATION_MS
+      ) {
+        this.timerNoticeShown = true;
+        this.lastFeedback = "2 dk doldu — 'Testi Bitir ve Raporla'ya basın";
         this.lastFeedbackKind = "ok";
-        return { stageChanged: true };
       }
       return { stageChanged: false };
     }
@@ -294,17 +304,19 @@ export class GuidedTestRunner {
     }
 
     if (this.isActionStage(this.stage)) {
-      if (nowMs < this.settleUntilMs || this.completePauseUntilMs !== null) {
+      if (nowMs < this.settleUntilMs) {
         return false;
       }
       const res = this.results[this.actionIndex]!;
       if (event.action === res.action) {
-        res.detected = Math.min(res.target, res.detected + 1);
-        this.lastFeedback = `✓ ${res.action} algılandı (${res.detected}/${res.target})`;
+        res.detected += 1;
         this.lastFeedbackKind = "ok";
-        if (res.detected >= res.target) {
-          this.completePauseUntilMs = nowMs + ACTION_COMPLETION_PAUSE_MS;
-          this.lastFeedback = `✓ ${res.action} ${res.target}/${res.target} tamamlandı! Sonraki adıma geçiliyor...`;
+        if (res.detected < res.target) {
+          this.lastFeedback = `✓ ${res.action} algılandı (${res.detected}/${res.target})`;
+        } else if (res.detected === res.target) {
+          this.lastFeedback = `✓ ${res.action} ${res.target}/${res.target} algılandı! 5 denemeyi tamamladıysanız 'Sonraki Adım'a basın.`;
+        } else {
+          this.lastFeedback = `✓ ${res.action} algılandı (${res.detected} algılandı) — 'Sonraki Adım'a basabilirsiniz.`;
         }
         return true;
       }
@@ -377,6 +389,7 @@ export class GuidedTestRunner {
         instruction: "Tek tıkla başlatın: ekran size ne yapacağınızı adım adım gösterecek",
         hint: "Kamera başlatılmadıysa otomatik 1280×720 çözünürlükle açılır",
         remainingSec: 0,
+        elapsedSec: 0,
         detectedCount: 0,
         targetCount: 5,
         lastFeedback: null,
@@ -406,6 +419,7 @@ export class GuidedTestRunner {
             ? `Hazırlanmak için ${remSec} sn...`
             : "Sabit durun, duruş kilitleniyor...",
         remainingSec: remSec,
+        elapsedSec: Math.floor(elapsedMs / 1000),
         detectedCount: 0,
         targetCount: 0,
         lastFeedback: this.lastFeedback,
@@ -421,11 +435,7 @@ export class GuidedTestRunner {
     if (this.isActionStage(this.stage)) {
       const spec = ACTION_STEPS[this.actionIndex]!;
       const res = this.results[this.actionIndex]!;
-      const totalMs = ACTION_SETTLE_MS + ACTION_STEP_TIMEOUT_MS;
-      const remSec = Math.max(
-        0,
-        Math.ceil((totalMs - (nowMs - this.stageStartedAtMs)) / 1000)
-      );
+      const elapsedSec = Math.max(0, Math.floor((nowMs - this.stageStartedAtMs) / 1000));
       const settling = nowMs < this.settleUntilMs;
       return {
         stage: this.stage,
@@ -434,7 +444,8 @@ export class GuidedTestRunner {
         title: spec.title,
         instruction: settling ? "Ortada dik dur, hazırlan..." : spec.instruction,
         hint: spec.hint,
-        remainingSec: remSec,
+        remainingSec: 0,
+        elapsedSec,
         detectedCount: res.detected,
         targetCount: res.target,
         lastFeedback: this.lastFeedback,
@@ -448,18 +459,20 @@ export class GuidedTestRunner {
     }
 
     if (this.stage === "approach") {
-      const remSec = Math.max(
-        0,
-        Math.ceil((APPROACH_DURATION_MS - (nowMs - this.stageStartedAtMs)) / 1000)
-      );
+      const elapsedMs = Math.max(0, nowMs - this.stageStartedAtMs);
+      const remSec = Math.max(0, Math.ceil((APPROACH_DURATION_MS - elapsedMs) / 1000));
       return {
         stage: "approach",
         stepNumber: 7,
         totalSteps: 8,
         title: "Adım 7/8 — Yaklaşma / Uzaklaşma Testi",
         instruction: "Kameraya 1 adım YAKLAŞ, 2 sn bekle, GERİ çekil",
-        hint: "Tetiklenen olaylar otomatik kaydediliyor",
+        hint:
+          remSec > 0
+            ? "Tetiklenen olaylar otomatik kaydediliyor"
+            : "Süre doldu — hazır olduğunuzda 'Sonraki Adım'a basın",
         remainingSec: remSec,
+        elapsedSec: Math.floor(elapsedMs / 1000),
         detectedCount: Object.values(this.approachEvents).reduce((a, b) => a + b, 0),
         targetCount: 0,
         lastFeedback: this.lastFeedback,
@@ -473,18 +486,20 @@ export class GuidedTestRunner {
     }
 
     if (this.stage === "natural") {
-      const remSec = Math.max(
-        0,
-        Math.ceil((NATURAL_DURATION_MS - (nowMs - this.stageStartedAtMs)) / 1000)
-      );
+      const elapsedMs = Math.max(0, nowMs - this.stageStartedAtMs);
+      const remSec = Math.max(0, Math.ceil((NATURAL_DURATION_MS - elapsedMs) / 1000));
       return {
         stage: "natural",
         stepNumber: 8,
         totalSteps: 8,
         title: "Adım 8/8 — 2 Dakika Doğal Hareket",
         instruction: "Normal dur, konuş, sağa-sola bak (6 hareketi yapma)",
-        hint: "Yanlış çıkan her olay otomatik sayılıyor",
+        hint:
+          remSec > 0
+            ? "Yanlış çıkan her olay otomatik sayılıyor"
+            : "2 dk doldu — 'Testi Bitir ve Raporla'ya basın",
         remainingSec: remSec,
+        elapsedSec: Math.floor(elapsedMs / 1000),
         detectedCount: Object.values(this.naturalFalseEvents).reduce((a, b) => a + b, 0),
         targetCount: 0,
         lastFeedback: this.lastFeedback,
@@ -505,6 +520,7 @@ export class GuidedTestRunner {
       instruction: "Raporu kopyalayıp doğrudan sohbete yapıştırabilirsiniz",
       hint: "Yeni test için Yeniden Başlat'a basabilirsiniz",
       remainingSec: 0,
+      elapsedSec: 0,
       detectedCount: 0,
       targetCount: 0,
       lastFeedback: this.lastFeedback,
@@ -529,7 +545,8 @@ export class GuidedTestRunner {
           Object.keys(r.returnMoves).length > 0
             ? ` (dönüş: ${formatEventCounts(r.returnMoves)})`
             : "";
-        return `| \`${r.action}\` | ${r.detected}/${r.target} | ${formatEventCounts(r.falseEvents)}${retText} |`;
+        const durText = `${Math.round(r.durationMs / 1000)} sn`;
+        return `| \`${r.action}\` | ${r.detected} (hedef: ${r.target}) | ${durText} | ${formatEventCounts(r.falseEvents)}${retText} |`;
       })
       .join("\n");
 
@@ -538,8 +555,8 @@ export class GuidedTestRunner {
       `Kalibrasyon kilidi: ${calTimeText}`,
       `Ekranda hata metni: ${errText}`,
       "",
-      "| Hareket | Algılanan / 5 | Yanlış çıkan olay |",
-      "|---|---|---|",
+      "| Hareket | Algılanan | Süre | Yanlış çıkan olay |",
+      "|---|---|---|---|",
       rows,
       "",
       `Yaklaşıp uzaklaşma sonucu: ${formatEventCounts(this.approachEvents)}`,
@@ -554,16 +571,20 @@ export class GuidedTestRunner {
   private enterActionStep(index: number, nowMs: number): void {
     this.actionIndex = index;
     this.lastTargetMoveEndedAtMs = -Infinity;
+    this.timerNoticeShown = false;
     const spec = ACTION_STEPS[index]!;
     this.stage = spec.action;
     this.stageStartedAtMs = nowMs;
     this.settleUntilMs = nowMs + ACTION_SETTLE_MS;
-    this.completePauseUntilMs = null;
     this.lastFeedback = `Hazırlan: ${spec.instruction}`;
     this.lastFeedbackKind = "info";
   }
 
   private advanceFromActionStep(nowMs: number): void {
+    const current = this.results[this.actionIndex];
+    if (current) {
+      current.durationMs = Math.max(0, nowMs - this.stageStartedAtMs);
+    }
     if (this.actionIndex + 1 < ACTION_STEPS.length) {
       this.enterActionStep(this.actionIndex + 1, nowMs);
       return;
@@ -571,7 +592,7 @@ export class GuidedTestRunner {
     this.stage = "approach";
     this.stageStartedAtMs = nowMs;
     this.settleUntilMs = nowMs + ACTION_SETTLE_MS;
-    this.completePauseUntilMs = null;
+    this.timerNoticeShown = false;
     this.lastFeedback = "1 adım yaklaş, 2 sn bekle, geri çekil...";
     this.lastFeedbackKind = "info";
   }
@@ -580,7 +601,7 @@ export class GuidedTestRunner {
     this.stage = "natural";
     this.stageStartedAtMs = nowMs;
     this.settleUntilMs = nowMs + ACTION_SETTLE_MS;
-    this.completePauseUntilMs = null;
+    this.timerNoticeShown = false;
     this.lastFeedback = "2 dakika doğal duruş başladı...";
     this.lastFeedbackKind = "info";
   }
