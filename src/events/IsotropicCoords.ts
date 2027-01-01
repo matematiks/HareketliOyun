@@ -24,6 +24,10 @@ export function toIsotropicVx(vxNorm: number, aspectRatio: number): number {
 
 /**
  * Resolves torso scale in isotropic (vertical-height-equivalent) units.
+ *
+ * When hips are unavailable, shoulder width is scaled by `1.15 / REFERENCE_ASPECT_RATIO`
+ * so that at 4:3 the fallback matches the historical `shoulderWidth * 1.15` value while
+ * remaining aspect-ratio invariant across 4:3 and 16:9.
  */
 export function resolveIsotropicBodyScale(state: ContinuousMotionState): number {
   if (state.bodyScale !== null && state.bodyScale > 0.08) {
@@ -37,7 +41,8 @@ export function resolveIsotropicBodyScale(state: ContinuousMotionState): number 
       (ls.position.x - rs.position.x) * aspect,
       ls.position.y - rs.position.y
     );
-    if (sw > 0.06) return sw;
+    const scaled = sw * (1.15 / REFERENCE_ASPECT_RATIO);
+    if (scaled > 0.06) return scaled;
   }
   return 0.25;
 }

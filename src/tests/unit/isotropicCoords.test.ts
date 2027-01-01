@@ -1,6 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import { AvatarEngine } from "../../avatar/AvatarEngine.ts";
-import { REFERENCE_ASPECT_RATIO } from "../../events/IsotropicCoords.ts";
+import {
+  REFERENCE_ASPECT_RATIO,
+  resolveIsotropicBodyScale,
+} from "../../events/IsotropicCoords.ts";
 import { createMoveDetectorPair } from "../../events/MoveDetector.ts";
 import { createReachRightDetector } from "../../events/ReachDetector.ts";
 import { MotionEngine } from "../../human/MotionEngine.ts";
@@ -196,5 +199,43 @@ describe("Isotropic Coordinate Transform & 4:3 Behavior Preservation (Step 2)", 
     const avatar = new AvatarEngine(canvas);
     const mapped = avatar.update(s169);
     expect(mapped.joints.nose!.x).toBeCloseTo(320, 0);
+  });
+
+  it("preserves legacy sw * 1.15 shoulder fallback at 4:3 when hips are unavailable and stays invariant at 16:9", () => {
+    const makeNoHipState = (aspectRatio: number, rawShoulderWidthAt43: number) => {
+      const dxNorm = (rawShoulderWidthAt43 * REFERENCE_ASPECT_RATIO) / aspectRatio;
+      const base = buildPhysicalSequence(aspectRatio, [{ ts: 1000, physXOffset: 0 }])[0]!;
+      return {
+        ...base,
+        coordinateSpace: {
+          ...base.coordinateSpace,
+          aspectRatio,
+        },
+        bodyScale: null,
+        joints: {
+          ...base.joints,
+          left_hip: { ...base.joints.left_hip, valid: false, position: null, velocity: null },
+          right_hip: { ...base.joints.right_hip, valid: false, position: null, velocity: null },
+          left_shoulder: {
+            ...base.joints.left_shoulder,
+            valid: true,
+            position: { x: 0.5 - dxNorm / 2, y: 0.35, z: 0, confidence: 0.99 },
+          },
+          right_shoulder: {
+            ...base.joints.right_shoulder,
+            valid: true,
+            position: { x: 0.5 + dxNorm / 2, y: 0.35, z: 0, confidence: 0.99 },
+          },
+        },
+      };
+    };
+
+    const rawSw43 = 0.2;
+    const scale43 = resolveIsotropicBodyScale(makeNoHipState(4 / 3, rawSw43));
+    const scale169 = resolveIsotropicBodyScale(makeNoHipState(16 / 9, rawSw43));
+
+    // Legacy 4:3 fallback was sw * 1.15 = 0.20 * 1.15 = 0.23
+    expect(scale43).toBeCloseTo(rawSw43 * 1.15, 6);
+    expect(scale169).toBeCloseTo(scale43, 6);
   });
 });

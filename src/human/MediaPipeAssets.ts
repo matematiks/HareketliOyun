@@ -34,36 +34,49 @@ async function fetchAndVerifyAsset(
   label: string,
   cacheName: string
 ): Promise<{ buffer: ArrayBuffer; fromCache: boolean; verifiedIntegrity: boolean }> {
-  let fromCache = false;
-  let response: Response | undefined;
+  let cache: Cache | undefined;
 
   if (typeof caches !== "undefined") {
     try {
-      const cache = await caches.open(cacheName);
+      cache = await caches.open(cacheName);
       const cached = await cache.match(url);
       if (cached && cached.ok) {
-        response = cached;
-        fromCache = true;
+        const buffer = await cached.arrayBuffer();
+        const actualHash = await computeSha256Hex(buffer);
+        const validCached =
+          buffer.byteLength > 0 &&
+          (actualHash === null || actualHash === expectedSha256);
+
+        if (validCached) {
+          return {
+            buffer,
+            fromCache: true,
+            verifiedIntegrity: actualHash !== null,
+          };
+        }
+
+        await cache.delete(url);
+      } else if (cached) {
+        await cache.delete(url);
       }
     } catch {
-      // Ignore cache read error; fall back to network/local server fetch
+      // Ignore cache read/delete error; fall back to network/local server fetch
     }
   }
 
-  if (!response) {
-    response = await fetch(url);
-    if (!response.ok) {
-      throw new Error(
-        `Missing local MediaPipe ${label} asset at ${url} (HTTP ${response.status}).`
-      );
-    }
-    if (typeof caches !== "undefined") {
-      try {
-        const cache = await caches.open(cacheName);
-        await cache.put(url, response.clone());
-      } catch {
-        // Ignore cache write quota errors
-      }
+  const response = await fetch(url);
+  if (!response.ok) {
+    throw new Error(
+      `Missing local MediaPipe ${label} asset at ${url} (HTTP ${response.status}).`
+    );
+  }
+
+  let responseToCache: Response | undefined;
+  if (cache && typeof response.clone === "function") {
+    try {
+      responseToCache = response.clone();
+    } catch {
+      responseToCache = undefined;
     }
   }
 
@@ -79,9 +92,22 @@ async function fetchAndVerifyAsset(
     );
   }
 
+  if (cache) {
+    try {
+      const cacheEntry =
+        responseToCache ??
+        (typeof Response !== "undefined" ? new Response(buffer) : undefined);
+      if (cacheEntry) {
+        await cache.put(url, cacheEntry);
+      }
+    } catch {
+      // Ignore cache write quota errors
+    }
+  }
+
   return {
     buffer,
-    fromCache,
+    fromCache: false,
     verifiedIntegrity: actualHash !== null,
   };
 }

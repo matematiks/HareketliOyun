@@ -47,8 +47,12 @@ const eventPipeline = new MovementEventPipeline(
   createStandardMotionDetectorFactories()
 );
 const eventMonitorStore = new EventMonitorStore(50);
+let monitorDirty = true;
+let lastRenderedTrackingStatus: string | null = null;
+
 eventDispatcher.subscribe((evt) => {
   eventMonitorStore.record(evt);
+  monitorDirty = true;
 });
 
 // Avatar and MovementEventPipeline consume ONLY MotionOutputAPI (ContinuousMotionState)
@@ -95,6 +99,12 @@ const eventLogRoot = document.getElementById("event-log-root") as HTMLElement;
 const btnClearEvents = document.getElementById("btn-clear-events") as HTMLButtonElement;
 
 function renderEventMonitor(trackingStatus: string): void {
+  if (!monitorDirty && trackingStatus === lastRenderedTrackingStatus) {
+    return;
+  }
+  monitorDirty = false;
+  lastRenderedTrackingStatus = trackingStatus;
+
   const active = eventMonitorStore.getActiveActions();
   const activeSummary =
     active.length > 0
@@ -130,11 +140,13 @@ function renderEventMonitor(trackingStatus: string): void {
 function resetEventsAndMonitor(statusLabel = "IDLE"): void {
   eventPipeline.reset();
   eventMonitorStore.clearActive();
+  monitorDirty = true;
   renderEventMonitor(statusLabel);
 }
 
 btnClearEvents.addEventListener("click", () => {
   eventMonitorStore.clearAll();
+  monitorDirty = true;
   renderEventMonitor(humanVision.getMotionState().trackingStatus);
 });
 
