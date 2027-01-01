@@ -23,6 +23,94 @@ interface ReachCandidate {
   cosAngle: number;
 }
 
+const OPPOSITE_ARM_SUPPRESS_MS = 220;
+const DOMINANCE_MARGIN = 0.25;
+
+/**
+ * Coordinates REACH_LEFT and REACH_RIGHT per player so a stronger single-arm reach
+ * suppresses weaker counter-arm balance spikes during extension and briefly after retracting,
+ * without blocking symmetric simultaneous two-hand reaches or later opposite reaches.
+ */
+export class ReachCoordinationState {
+  public activeAction: "REACH_LEFT" | "REACH_RIGHT" | null = null;
+  public activeMagnitude = 0;
+  public suppressedUntil: Record<"REACH_LEFT" | "REACH_RIGHT", number> = {
+    REACH_LEFT: -Infinity,
+    REACH_RIGHT: -Infinity,
+  };
+  private lastTs = -Infinity;
+  private frameCandidates: Record<"REACH_LEFT" | "REACH_RIGHT", number> = {
+    REACH_LEFT: 0,
+    REACH_RIGHT: 0,
+  };
+
+  public recordFrameCandidate(
+    ts: number,
+    action: "REACH_LEFT" | "REACH_RIGHT",
+    magnitude: number
+  ): void {
+    if (ts > this.lastTs) {
+      this.lastTs = ts;
+      this.frameCandidates = { REACH_LEFT: 0, REACH_RIGHT: 0 };
+    }
+    if (magnitude > this.frameCandidates[action]) {
+      this.frameCandidates[action] = magnitude;
+    }
+  }
+
+  public getSuppressionReason(
+    ts: number,
+    action: "REACH_LEFT" | "REACH_RIGHT",
+    myMagnitude: number
+  ): string | null {
+    const opposite: "REACH_LEFT" | "REACH_RIGHT" =
+      action === "REACH_LEFT" ? "REACH_RIGHT" : "REACH_LEFT";
+
+    if (
+      this.activeAction === opposite &&
+      this.activeMagnitude - myMagnitude >= DOMINANCE_MARGIN
+    ) {
+      return "reach:opposite-active";
+    }
+    if (ts < this.suppressedUntil[action]) {
+      return "reach:opposite-cooldown";
+    }
+    const oppFrameMag = this.frameCandidates[opposite];
+    if (oppFrameMag - myMagnitude >= DOMINANCE_MARGIN) {
+      return "reach:opposite-stronger";
+    }
+    return null;
+  }
+
+  public markEnded(
+    ts: number,
+    endedAction: "REACH_LEFT" | "REACH_RIGHT"
+  ): void {
+    if (this.activeAction === endedAction) {
+      this.activeAction = null;
+      this.activeMagnitude = 0;
+    }
+    const opposite: "REACH_LEFT" | "REACH_RIGHT" =
+      endedAction === "REACH_LEFT" ? "REACH_RIGHT" : "REACH_LEFT";
+    this.suppressedUntil[opposite] = ts + OPPOSITE_ARM_SUPPRESS_MS;
+  }
+
+  public reset(action?: "REACH_LEFT" | "REACH_RIGHT"): void {
+    if (!action) {
+      this.activeAction = null;
+      this.activeMagnitude = 0;
+      this.suppressedUntil = { REACH_LEFT: -Infinity, REACH_RIGHT: -Infinity };
+      this.lastTs = -Infinity;
+      this.frameCandidates = { REACH_LEFT: 0, REACH_RIGHT: 0 };
+      return;
+    }
+    if (this.activeAction === action) {
+      this.activeAction = null;
+      this.activeMagnitude = 0;
+    }
+  }
+}
+
 function elbowCosine(
   shoulder: { x: number; y: number },
   elbow: { x: number; y: number },
@@ -56,6 +144,7 @@ export class LateralReachDetector implements ActionDetector {
   ];
 
   private readonly direction: -1 | 1;
+  private readonly sharedReach?: ReachCoordinationState;
   private active = false;
   private activeSide: Exclude<HandSide, "both"> | null = null;
   private confirmStartedAt: number | null = null;
@@ -64,9 +153,14 @@ export class LateralReachDetector implements ActionDetector {
   private lastConfidence = 0;
   private lastPosition: { x: number; y: number } | undefined;
 
-  constructor(action: "REACH_LEFT" | "REACH_RIGHT", direction: -1 | 1) {
+  constructor(
+    action: "REACH_LEFT" | "REACH_RIGHT",
+    direction: -1 | 1,
+    sharedReach?: ReachCoordinationState
+  ) {
     this.action = action;
     this.direction = direction;
+    this.sharedReach = sharedReach;
   }
 
   public isActive(): boolean {
@@ -81,6 +175,7 @@ export class LateralReachDetector implements ActionDetector {
     this.cooldownUntil = -Infinity;
     this.lastConfidence = 0;
     this.lastPosition = undefined;
+    this.sharedReach?.reset(this.action);
   }
 
   public forceEnd(
@@ -151,6 +246,7 @@ export class LateralReachDetector implements ActionDetector {
           this.active = false;
           this.activeSide = null;
           this.cooldownUntil = ts + cooldownMs;
+          this.sharedReach?.markEnded(ts, this.action);
           return [
             context.createEvent({
               action: this.action,
@@ -172,21 +268,30 @@ export class LateralReachDetector implements ActionDetector {
     if (!this.active) {
       const winner = this.pickBestCandidate(leftEval.enterCandidate, rightEval.enterCandidate);
       const bestRaw = this.pickBestCandidate(leftEval.rawCandidate, rightEval.rawCandidate);
-      if (!winner || ts < this.cooldownUntil) {
+      if (winner) {
+        this.sharedReach?.recordFrameCandidate(ts, this.action, winner.magnitude);
+      }
+      const oppositeSuppress =
+        winner && this.sharedReach
+          ? this.sharedReach.getSuppressionReason(ts, this.action, winner.magnitude)
+          : null;
+
+      if (!winner || ts < this.cooldownUntil || oppositeSuppress !== null) {
         this.confirmStartedAt = null;
         if (context.onDiagnostic && bestRaw) {
           context.onDiagnostic({
             timestamp: ts,
             action: this.action,
-            decision: "rejected",
+            decision: oppositeSuppress ? "suppressed" : "rejected",
             rejectionReason:
-              winner && ts < this.cooldownUntil
+              oppositeSuppress ??
+              (winner && ts < this.cooldownUntil
                 ? "reach:cooldown"
                 : bestRaw.cosAngle > -0.5
                   ? "reach:elbow-angle"
                   : bestRaw.magnitude < 0.95 * REFERENCE_ASPECT_RATIO
                     ? "reach:low-center-dx"
-                    : "reach:low-shoulder-dx",
+                    : "reach:low-shoulder-dx"),
             scale: Number(scale.toFixed(4)),
             reachDxCenterNorm: Number(bestRaw.magnitude.toFixed(4)),
             reachDxShoulderNorm: Number(bestRaw.dxShoulderNorm.toFixed(4)),
@@ -205,6 +310,10 @@ export class LateralReachDetector implements ActionDetector {
         this.confirmStartedAt = null;
         this.lastConfidence = winner.confidence;
         this.lastPosition = winner.position;
+        if (this.sharedReach) {
+          this.sharedReach.activeAction = this.action;
+          this.sharedReach.activeMagnitude = winner.magnitude;
+        }
         context.onDiagnostic?.({
           timestamp: ts,
           action: this.action,
@@ -252,6 +361,9 @@ export class LateralReachDetector implements ActionDetector {
     if (activeEval) {
       this.lastConfidence = activeEval.confidence;
       this.lastPosition = activeEval.position;
+      if (this.sharedReach && this.sharedReach.activeAction === this.action) {
+        this.sharedReach.activeMagnitude = activeEval.magnitude;
+      }
       return [
         context.createEvent({
           action: this.action,
@@ -271,6 +383,7 @@ export class LateralReachDetector implements ActionDetector {
     this.active = false;
     this.activeSide = null;
     this.cooldownUntil = ts + cooldownMs;
+    this.sharedReach?.markEnded(ts, this.action);
     return [
       context.createEvent({
         action: this.action,
@@ -380,10 +493,51 @@ export class LateralReachDetector implements ActionDetector {
   }
 }
 
-export function createReachLeftDetector(): LateralReachDetector {
-  return new LateralReachDetector("REACH_LEFT", -1);
+export function createReachLeftDetector(
+  sharedReach?: ReachCoordinationState
+): LateralReachDetector {
+  return new LateralReachDetector("REACH_LEFT", -1, sharedReach);
 }
 
-export function createReachRightDetector(): LateralReachDetector {
-  return new LateralReachDetector("REACH_RIGHT", 1);
+export function createReachRightDetector(
+  sharedReach?: ReachCoordinationState
+): LateralReachDetector {
+  return new LateralReachDetector("REACH_RIGHT", 1, sharedReach);
+}
+
+export function createReachDetectorPair(): {
+  left: LateralReachDetector;
+  right: LateralReachDetector;
+  sharedReach: ReachCoordinationState;
+} {
+  const sharedReach = new ReachCoordinationState();
+  return {
+    left: createReachLeftDetector(sharedReach),
+    right: createReachRightDetector(sharedReach),
+    sharedReach,
+  };
+}
+
+export function createReachDetectorFactories(): [
+  () => LateralReachDetector,
+  () => LateralReachDetector,
+] {
+  let pending: ReachCoordinationState | null = null;
+  let count = 0;
+  const take = (): ReachCoordinationState => {
+    if (!pending) {
+      pending = new ReachCoordinationState();
+      count = 0;
+    }
+    const ref = pending;
+    count += 1;
+    if (count >= 2) {
+      pending = null;
+    }
+    return ref;
+  };
+  return [
+    () => createReachLeftDetector(take()),
+    () => createReachRightDetector(take()),
+  ];
 }

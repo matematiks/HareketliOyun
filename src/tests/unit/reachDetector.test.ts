@@ -5,6 +5,7 @@ import {
   type ActionDetectorContext,
 } from "../../events/MotionEventsAPI.ts";
 import {
+  createReachDetectorPair,
   createReachLeftDetector,
   createReachRightDetector,
 } from "../../events/ReachDetector.ts";
@@ -166,5 +167,45 @@ describe("ReachDetector: REACH_LEFT & REACH_RIGHT (Aşama 2 - TDD)", () => {
     expect(end).toHaveLength(1);
     expect(end[0]!.phase).toBe("ended");
     expect(end[0]!.endReason).toBe("completed");
+  });
+
+  it("suppresses weaker counter-arm reach during prominent reach and briefly after retract, then allows later opposite reach", () => {
+    const { left, right } = createReachDetectorPair();
+    const ctx = createContext();
+
+    // Prominent right reach (dxCenter = 0.36 -> 1.44 * scale) while left arm mildly extends out for balance (dxCenter = 0.25 -> 1.00 * scale, diff = 0.44 >= 0.25)
+    const rightDominant = {
+      rightElbow: { x: 0.72, y: 0.4 },
+      rightWrist: { x: 0.86, y: 0.4 },
+      leftElbow: { x: 0.33, y: 0.4 },
+      leftWrist: { x: 0.25, y: 0.4 },
+    };
+
+    // Note: evaluate right first or run both in order -> left must NOT trigger false started when right is active & dominant
+    right.process(makeReachState(1000, rightDominant), ctx);
+    left.process(makeReachState(1000, rightDominant), ctx);
+    const rStart = right.process(makeReachState(1090, rightDominant), ctx);
+    const lSuppressed = left.process(makeReachState(1090, rightDominant), ctx);
+    expect(rStart).toHaveLength(1);
+    expect(rStart[0]!.action).toBe("REACH_RIGHT");
+    expect(lSuppressed).toEqual([]);
+
+    // Retract right arm -> ends at 1140, short 220ms counter-arm suppression blocks immediate rebound at 1200..1290
+    right.process(makeReachState(1140), ctx);
+    left.process(makeReachState(1140), ctx);
+    const reboundPose = {
+      leftElbow: { x: 0.32, y: 0.4 },
+      leftWrist: { x: 0.22, y: 0.4 },
+    };
+    left.process(makeReachState(1200, reboundPose), ctx);
+    const lDuringGrace = left.process(makeReachState(1290, reboundPose), ctx);
+    expect(lDuringGrace).toEqual([]);
+
+    // Past 220ms brief suppression (> 1360), deliberate REACH_LEFT works normally!
+    left.process(makeReachState(1400, reboundPose), ctx);
+    const lLater = left.process(makeReachState(1490, reboundPose), ctx);
+    expect(lLater).toHaveLength(1);
+    expect(lLater[0]!.action).toBe("REACH_LEFT");
+    expect(lLater[0]!.phase).toBe("started");
   });
 });
