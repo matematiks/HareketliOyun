@@ -291,4 +291,29 @@ describe("CrouchDetector (Aşama 4 - TDD)", () => {
     expect(events.some((e) => e.phase === "ended")).toBe(false);
     expect(detector.isActive()).toBe(true);
   });
+
+  it("12. Suppresses false CROUCH while stepping sideways rapidly (lunge dip during MOVE)", () => {
+    const detector = new CrouchDetector();
+    const ctx = createContext();
+
+    const seq = makeCrouchSequence([
+      // Calibrate upright standing at centerX = 0.50
+      { ts: 1000, centerX: 0.5, shoulderY: 0.35, hipY: 0.6 },
+      { ts: 1033, centerX: 0.5, shoulderY: 0.35, hipY: 0.6 },
+      { ts: 1066, centerX: 0.5, shoulderY: 0.35, hipY: 0.6 },
+      { ts: 1100, centerX: 0.5, shoulderY: 0.35, hipY: 0.6 },
+      // Wide sideways step with natural hip/shoulder dip (isoVx >> 0.18 * k)
+      { ts: 1140, centerX: 0.56, shoulderY: 0.42, hipY: 0.68 },
+      { ts: 1180, centerX: 0.62, shoulderY: 0.43, hipY: 0.69 },
+      { ts: 1230, centerX: 0.68, shoulderY: 0.43, hipY: 0.69 },
+      // Stand upright at new side position
+      { ts: 1280, centerX: 0.68, shoulderY: 0.35, hipY: 0.6 },
+    ]);
+
+    const events: MotionEvent[] = [];
+    for (const s of seq) {
+      events.push(...detector.process(s, ctx));
+    }
+    expect(events.some((e) => e.phase === "started")).toBe(false);
+  });
 });

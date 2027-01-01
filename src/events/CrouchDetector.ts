@@ -1,5 +1,6 @@
 import type { ContinuousMotionState } from "../human/MotionOutputAPI.ts";
 import type { PoseLandmarkName } from "../human/PoseTypes.ts";
+import { REFERENCE_ASPECT_RATIO } from "./IsotropicCoords.ts";
 import type {
   ActionDetector,
   ActionDetectorContext,
@@ -157,6 +158,25 @@ export class CrouchDetector implements ActionDetector {
           action: this.action,
           decision: "rejected",
           rejectionReason: "crouch:scale-growth",
+          scale: Number(obs.scale.toFixed(4)),
+          scaleRatio: Number(scaleRatio.toFixed(4)),
+          hipDropNorm: Number(hipDropNorm.toFixed(4)),
+          shoulderDropNorm: Number(shoulderDropNorm.toFixed(4)),
+        });
+        return [];
+      }
+
+      const movingLaterally =
+        this.sharedRef.activeOwner !== null ||
+        Math.abs(obs.isoVx) >= 0.18 * REFERENCE_ASPECT_RATIO;
+      if (movingLaterally) {
+        this.confirmStartedAt = null;
+        this.sharedRef.setConfirmingCrouch(false);
+        context.onDiagnostic?.({
+          timestamp: ts,
+          action: this.action,
+          decision: "rejected",
+          rejectionReason: "crouch:moving-laterally",
           scale: Number(obs.scale.toFixed(4)),
           scaleRatio: Number(scaleRatio.toFixed(4)),
           hipDropNorm: Number(hipDropNorm.toFixed(4)),
