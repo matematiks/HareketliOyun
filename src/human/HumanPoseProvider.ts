@@ -183,10 +183,16 @@ export class HumanPoseProvider {
       this.lastAverageVisibility = detected ? avgVis : 0;
       this.recordTiming(monotonicTs, processingTimeMs);
 
+      const aspectRatio =
+        video.videoWidth > 0 && video.videoHeight > 0
+          ? Number((video.videoWidth / video.videoHeight).toFixed(6))
+          : Number((4 / 3).toFixed(6));
+
       const frame: PoseFrame = {
         timestamp: monotonicTs,
         frameId: this.frameCounter,
         mirrored: this.mirrored,
+        aspectRatio,
         detected,
         status,
         confidence: detected ? Number(coreVis.toFixed(3)) : 0,

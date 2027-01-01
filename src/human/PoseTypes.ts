@@ -67,6 +67,8 @@ export interface PoseFrame {
   timestamp: number;
   frameId: number;
   mirrored: boolean;
+  /** Video frame width / height aspect ratio (defaults to 4/3 when unavailable) */
+  aspectRatio?: number;
   detected: boolean;
   status: PoseTrackingStatus;
   /** Overall pose confidence (mean visibility of core body landmarks) in [0, 1] */

@@ -79,6 +79,7 @@ describe("MotionEngine (Phase 3)", () => {
       velocityUnit: "normalized-units-per-second",
       timestampSource: "performance.now-ms",
       mirrored: true,
+      aspectRatio: expect.closeTo(4 / 3, 4),
     });
 
     // Check anatomical names & indices stay fixed

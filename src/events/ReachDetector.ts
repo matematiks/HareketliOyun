@@ -1,5 +1,11 @@
 import type { ContinuousMotionState } from "../human/MotionOutputAPI.ts";
 import type { PoseLandmarkName } from "../human/PoseTypes.ts";
+import {
+  REFERENCE_ASPECT_RATIO,
+  resolveAspectRatio,
+  resolveIsotropicBodyScale,
+  toIsotropicX,
+} from "./IsotropicCoords.ts";
 import type {
   ActionDetector,
   ActionDetectorContext,
@@ -15,27 +21,15 @@ interface ReachCandidate {
   position: { x: number; y: number };
 }
 
-function resolveScale(state: ContinuousMotionState): number {
-  if (state.bodyScale !== null && state.bodyScale > 0.08) {
-    return state.bodyScale;
-  }
-  const ls = state.joints.left_shoulder;
-  const rs = state.joints.right_shoulder;
-  if (ls.valid && rs.valid && ls.position && rs.position) {
-    const sw = Math.hypot(ls.position.x - rs.position.x, ls.position.y - rs.position.y);
-    if (sw > 0.06) return sw * 1.15;
-  }
-  return 0.25;
-}
-
 function elbowCosine(
   shoulder: { x: number; y: number },
   elbow: { x: number; y: number },
-  wrist: { x: number; y: number }
+  wrist: { x: number; y: number },
+  aspectRatio: number
 ): number {
-  const ux = shoulder.x - elbow.x;
+  const ux = (shoulder.x - elbow.x) * aspectRatio;
   const uy = shoulder.y - elbow.y;
-  const vx = wrist.x - elbow.x;
+  const vx = (wrist.x - elbow.x) * aspectRatio;
   const vy = wrist.y - elbow.y;
   const magU = Math.hypot(ux, uy);
   const magV = Math.hypot(vx, vy);
@@ -115,7 +109,8 @@ export class LateralReachDetector implements ActionDetector {
     const ts = state.timestamp;
     const { minJointConfidence, minConfirmMs, occlusionGraceMs, cooldownMs } =
       context.thresholds;
-    const scale = resolveScale(state);
+    const scale = resolveIsotropicBodyScale(state);
+    const aspectRatio = resolveAspectRatio(state);
     const centerX = state.bodyCenter?.x ?? null;
 
     const leftEval = this.evaluateArm(
@@ -126,6 +121,7 @@ export class LateralReachDetector implements ActionDetector {
       "left_wrist",
       centerX,
       scale,
+      aspectRatio,
       minJointConfidence
     );
     const rightEval = this.evaluateArm(
@@ -136,6 +132,7 @@ export class LateralReachDetector implements ActionDetector {
       "right_wrist",
       centerX,
       scale,
+      aspectRatio,
       minJointConfidence
     );
 
@@ -251,6 +248,7 @@ export class LateralReachDetector implements ActionDetector {
     wristName: PoseLandmarkName,
     centerX: number | null,
     scale: number,
+    aspectRatio: number,
     minJointConfidence: number
   ): {
     valid: boolean;
@@ -275,30 +273,36 @@ export class LateralReachDetector implements ActionDetector {
       return { valid: false, enterCandidate: null, holdCandidate: null };
     }
 
-    const anchorX = centerX ?? s.position.x;
+    const anchorIsoX = toIsotropicX(centerX ?? s.position.x, aspectRatio);
+    const sIsoX = toIsotropicX(s.position.x, aspectRatio);
+    const eIsoX = toIsotropicX(e.position.x, aspectRatio);
+    const wIsoX = toIsotropicX(w.position.x, aspectRatio);
     const dir = this.direction;
-    const dxCenter = dir * (w.position.x - anchorX);
-    const dxShoulder = dir * (w.position.x - s.position.x);
-    const dxElbowFromShoulder = dir * (e.position.x - s.position.x);
-    const dxWristFromElbow = dir * (w.position.x - e.position.x);
-    const cosAngle = elbowCosine(s.position, e.position, w.position);
+
+    const dxCenter = dir * (wIsoX - anchorIsoX);
+    const dxShoulder = dir * (wIsoX - sIsoX);
+    const dxElbowFromShoulder = dir * (eIsoX - sIsoX);
+    const dxWristFromElbow = dir * (wIsoX - eIsoX);
+    const cosAngle = elbowCosine(s.position, e.position, w.position, aspectRatio);
     const confidence = Math.min(s.confidence, e.confidence, w.confidence);
     const magnitude = dxCenter / scale;
     const position = { x: w.position.x, y: w.position.y };
 
+    // Horizontal thresholds scaled by 4/3 (REFERENCE_ASPECT_RATIO) to preserve exact 4:3 behavior
+    const k = REFERENCE_ASPECT_RATIO;
     const passesEnterGeometry =
       cosAngle <= -0.5 &&
-      dxElbowFromShoulder >= 0.1 * scale &&
-      dxWristFromElbow >= 0.1 * scale &&
-      dxCenter >= 0.95 * scale &&
-      dxShoulder >= 0.55 * scale;
+      dxElbowFromShoulder >= 0.1 * k * scale &&
+      dxWristFromElbow >= 0.1 * k * scale &&
+      dxCenter >= 0.95 * k * scale &&
+      dxShoulder >= 0.55 * k * scale;
 
     const passesHoldGeometry =
       cosAngle <= -0.17 &&
-      dxElbowFromShoulder >= 0.04 * scale &&
-      dxWristFromElbow >= 0.04 * scale &&
-      dxCenter > 0.65 * scale &&
-      dxShoulder > 0.25 * scale;
+      dxElbowFromShoulder >= 0.04 * k * scale &&
+      dxWristFromElbow >= 0.04 * k * scale &&
+      dxCenter > 0.65 * k * scale &&
+      dxShoulder > 0.25 * k * scale;
 
     const candidate: ReachCandidate = { side, confidence, magnitude, position };
 

@@ -199,7 +199,18 @@ export class MotionEngine {
       jointsRecord[name] = jointState;
     }
 
-    const { bodyCenter, bodyScale } = this.computeBodyMetrics(jointsRecord);
+    const aspectRatio =
+      "aspectRatio" in input &&
+      typeof input.aspectRatio === "number" &&
+      Number.isFinite(input.aspectRatio) &&
+      input.aspectRatio > 0
+        ? Number(input.aspectRatio.toFixed(6))
+        : Number((4 / 3).toFixed(6));
+
+    const { bodyCenter, bodyScale } = this.computeBodyMetrics(
+      jointsRecord,
+      aspectRatio
+    );
     const processingTimeMs = Number((performance.now() - t0).toFixed(3));
 
     const coordinateSpace: MotionCoordinateSpace = {
@@ -210,6 +221,7 @@ export class MotionEngine {
       velocityUnit: "normalized-units-per-second",
       timestampSource: "performance.now-ms",
       mirrored: input.mirrored,
+      aspectRatio,
     };
 
     const nextState: ContinuousMotionState = {
@@ -373,7 +385,10 @@ export class MotionEngine {
     };
   }
 
-  private computeBodyMetrics(joints: Record<PoseLandmarkName, JointState>): {
+  private computeBodyMetrics(
+    joints: Record<PoseLandmarkName, JointState>,
+    aspectRatio = 4 / 3
+  ): {
     bodyCenter: NormalizedPoint | null;
     bodyScale: number | null;
   } {
@@ -420,7 +435,7 @@ export class MotionEngine {
       const hipMidX = (lHip.position.x + rHip.position.x) / 2;
       const hipMidY = (lHip.position.y + rHip.position.y) / 2;
       bodyScale = round4(
-        Math.hypot(shoulderMidX - hipMidX, shoulderMidY - hipMidY)
+        Math.hypot((shoulderMidX - hipMidX) * aspectRatio, shoulderMidY - hipMidY)
       );
     }
 
@@ -463,6 +478,7 @@ export class MotionEngine {
         velocityUnit: "normalized-units-per-second",
         timestampSource: "performance.now-ms",
         mirrored,
+        aspectRatio: Number((4 / 3).toFixed(6)),
       },
       trackingStatus,
       joints: jointsRecord,

@@ -1,5 +1,6 @@
 import type { ContinuousMotionState } from "../human/MotionOutputAPI.ts";
 import type { PoseLandmarkName } from "../human/PoseTypes.ts";
+import { resolveIsotropicBodyScale } from "./IsotropicCoords.ts";
 import type {
   ActionDetector,
   ActionDetectorContext,
@@ -26,19 +27,6 @@ function createArmState(): ArmRaiseState {
     lastConfidence: 0,
     lastPosition: null,
   };
-}
-
-function resolveScale(state: ContinuousMotionState): number {
-  if (state.bodyScale !== null && state.bodyScale > 0.08) {
-    return state.bodyScale;
-  }
-  const ls = state.joints.left_shoulder;
-  const rs = state.joints.right_shoulder;
-  if (ls.valid && rs.valid && ls.position && rs.position) {
-    const sw = Math.hypot(ls.position.x - rs.position.x, ls.position.y - rs.position.y);
-    if (sw > 0.06) return sw * 1.15;
-  }
-  return 0.25;
 }
 
 /**
@@ -92,7 +80,7 @@ export class HandRaiseDetector implements ActionDetector {
     state: ContinuousMotionState,
     context: ActionDetectorContext
   ): MotionEvent[] {
-    const scale = resolveScale(state);
+    const scale = resolveIsotropicBodyScale(state);
     const enterDeltaY = 0.25 * scale;
     const exitDeltaY = 0.05 * scale;
     const wasActive = this.isActive();

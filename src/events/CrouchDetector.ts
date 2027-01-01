@@ -1,5 +1,10 @@
 import type { ContinuousMotionState } from "../human/MotionOutputAPI.ts";
 import type { PoseLandmarkName } from "../human/PoseTypes.ts";
+import {
+  REFERENCE_ASPECT_RATIO,
+  resolveAspectRatio,
+  toIsotropicX,
+} from "./IsotropicCoords.ts";
 import type {
   ActionDetector,
   ActionDetectorContext,
@@ -145,6 +150,7 @@ export class CrouchDetector implements ActionDetector {
     const hipY = (lHip.position.y + rHip.position.y) / 2;
     const centerX =
       state.bodyCenter?.x ?? (lHip.position.x + rHip.position.x) / 2;
+    const isoX = toIsotropicX(centerX, resolveAspectRatio(state));
     const scale =
       state.bodyScale !== null && state.bodyScale > 0.08
         ? state.bodyScale
@@ -162,7 +168,7 @@ export class CrouchDetector implements ActionDetector {
 
     // Initial standing calibration (emits zero events while calibrating)
     if (!this.isCalibrated()) {
-      this.calibrationSamples.push({ hipY, shoulderY, scale, centerX });
+      this.calibrationSamples.push({ hipY, shoulderY, scale, centerX: isoX });
       if (this.calibrationSamples.length > CALIBRATION_WINDOW_FRAMES) {
         this.calibrationSamples.shift();
       }
@@ -197,11 +203,11 @@ export class CrouchDetector implements ActionDetector {
       // Check horizontal relocation while standing upright -> smoothly update baseline without firing CROUCH
       if (
         this.calibratedAtCenterX !== null &&
-        Math.abs(centerX - this.calibratedAtCenterX) > 0.45 * baseScale &&
+        Math.abs(isoX - this.calibratedAtCenterX) > 0.45 * REFERENCE_ASPECT_RATIO * baseScale &&
         Math.abs(hipDropNorm) < 0.12 &&
         Math.abs(shoulderDropNorm) < 0.12
       ) {
-        this.relocateSamples.push({ hipY, shoulderY, scale, centerX });
+        this.relocateSamples.push({ hipY, shoulderY, scale, centerX: isoX });
         if (this.relocateSamples.length > CALIBRATION_WINDOW_FRAMES) {
           this.relocateSamples.shift();
         }

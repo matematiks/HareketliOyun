@@ -14,6 +14,8 @@ export interface MotionCoordinateSpace {
   readonly velocityUnit: "normalized-units-per-second";
   readonly timestampSource: "performance.now-ms";
   readonly mirrored: boolean;
+  /** Source frame width/height ratio used to keep detector geometry aspect-independent */
+  readonly aspectRatio: number;
 }
 
 export interface NormalizedPoint {
@@ -123,6 +125,7 @@ export interface MotionPoseInput {
   timestamp: number;
   frameId: number;
   mirrored: boolean;
+  aspectRatio?: number;
   detected: boolean;
   status: PoseTrackingStatus;
   landmarks: readonly MotionRawLandmark[];
