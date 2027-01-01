@@ -156,4 +156,38 @@ describe("GuidedTestRunner (On-Screen Real-Camera Coach)", () => {
     expect(runner.getStage()).toBe("REACH_LEFT");
     expect(runner.getView(28000).results[0]!.detected).toBe(2);
   });
+
+  it("reports expected return-to-center opposite MOVE separately from genuine false events", () => {
+    const runner = new GuidedTestRunner();
+    const factory = new MotionEventFactory();
+    let ts = 1000;
+    runner.start(ts);
+    runner.skipStep((ts += 100)); // HAND_RAISE
+    runner.skipStep((ts += 100)); // REACH_LEFT
+    runner.skipStep((ts += 100)); // REACH_RIGHT
+    runner.skipStep((ts += 100)); // MOVE_LEFT
+    expect(runner.getStage()).toBe("MOVE_LEFT");
+
+    ts += 1500;
+    // Step left started & ended -> enters "return" subphase
+    runner.recordEvent(
+      factory.create("player-1", { action: "MOVE_LEFT", phase: "started", confidence: 0.9, timestamp: ts }),
+      ts
+    );
+    ts += 250;
+    runner.recordEvent(
+      factory.create("player-1", { action: "MOVE_LEFT", phase: "ended", endReason: "completed", confidence: 0.9, timestamp: ts }),
+      ts
+    );
+
+    // Opposite MOVE_RIGHT during return -> recorded in returnMoves, NOT falseEvents
+    ts += 200;
+    runner.recordEvent(
+      factory.create("player-1", { action: "MOVE_RIGHT", phase: "started", confidence: 0.9, timestamp: ts }),
+      ts
+    );
+
+    const md = runner.buildReportMarkdown();
+    expect(md).toContain("| `MOVE_LEFT` | 1/5 | Yok (dönüş: MOVE_RIGHT (1)) |");
+  });
 });

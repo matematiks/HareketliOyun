@@ -19,6 +19,7 @@ export interface GuidedActionResult {
   detected: number;
   target: number;
   falseEvents: Record<string, number>;
+  returnMoves: Record<string, number>;
 }
 
 export interface GuidedTelemetrySnapshot {
@@ -157,6 +158,7 @@ export class GuidedTestRunner {
       detected: 0,
       target: 5,
       falseEvents: {},
+      returnMoves: {},
     }));
     this.approachEvents = {};
     this.naturalFalseEvents = {};
@@ -304,6 +306,17 @@ export class GuidedTestRunner {
           this.completePauseUntilMs = nowMs + ACTION_COMPLETION_PAUSE_MS;
           this.lastFeedback = `✓ ${res.action} ${res.target}/${res.target} tamamlandı! Sonraki adıma geçiliyor...`;
         }
+        return true;
+      }
+
+      const oppositeMove =
+        (res.action === "MOVE_LEFT" && event.action === "MOVE_RIGHT") ||
+        (res.action === "MOVE_RIGHT" && event.action === "MOVE_LEFT");
+      const diagCtx = this.getDiagnosticContext(nowMs);
+      if (oppositeMove && diagCtx.testSubphase === "return") {
+        res.returnMoves[event.action] = (res.returnMoves[event.action] ?? 0) + 1;
+        this.lastFeedback = `↩ Merkeze dönüş adımı: ${event.action} (beklenen)`;
+        this.lastFeedbackKind = "info";
         return true;
       }
 
@@ -511,10 +524,13 @@ export class GuidedTestRunner {
       : "Bekleme süresi aşıldı / manuel geçildi";
 
     const rows = this.results
-      .map(
-        (r) =>
-          `| \`${r.action}\` | ${r.detected}/${r.target} | ${formatEventCounts(r.falseEvents)} |`
-      )
+      .map((r) => {
+        const retText =
+          Object.keys(r.returnMoves).length > 0
+            ? ` (dönüş: ${formatEventCounts(r.returnMoves)})`
+            : "";
+        return `| \`${r.action}\` | ${r.detected}/${r.target} | ${formatEventCounts(r.falseEvents)}${retText} |`;
+      })
       .join("\n");
 
     return [

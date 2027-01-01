@@ -179,7 +179,11 @@ export class LateralMoveDetector implements ActionDetector {
         return [];
       }
 
-      const passesEnter = signedDx >= 0.42 * k && signedVx >= 0.22 * k;
+      const hasDisplacement = signedDx >= 0.42 * k;
+      const passesEnter =
+        this.confirmStartedAt === null
+          ? hasDisplacement && signedVx >= 0.22 * k
+          : hasDisplacement && signedVx >= -0.05 * k;
       if (passesEnter) {
         this.sharedRef.setConfirmingMove(this.action, true);
         if (this.confirmStartedAt === null) {

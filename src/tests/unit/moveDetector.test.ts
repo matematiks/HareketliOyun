@@ -331,4 +331,30 @@ describe("MoveDetector: MOVE_LEFT & MOVE_RIGHT (Aşama 3 - TDD)", () => {
     // Dummy check that makeBodyAtX helper works cleanly too
     expect(makeBodyAtX(2000, 0.75).bodyCenter?.x).toBeCloseTo(0.75, 3);
   });
+
+  it("completes MOVE_RIGHT started when step accelerates past threshold then decelerates to plant foot during 80ms confirm", () => {
+    const { left, right } = createMoveDetectorPair();
+    const ctx = createContext();
+
+    const seq = makeRawMotionSequence([
+      // Calibrate at 0.50
+      { ts: 1000, x: 0.5 },
+      { ts: 1033, x: 0.5 },
+      { ts: 1066, x: 0.5 },
+      { ts: 1100, x: 0.5 },
+      // Step right quickly past 0.42*0.25=0.105 (x=0.62, strong vx), then decelerate smoothly as foot lands (0.64 -> 0.645 -> 0.645)
+      { ts: 1140, x: 0.62 }, // confirm starts here (+0.12 >= 0.105, vx = +3.0)
+      { ts: 1185, x: 0.64 }, // vx slows to +0.44
+      { ts: 1230, x: 0.642 }, // vx slows to +0.04 (< 0.22), but displacement holds -> must emit started!
+      { ts: 1280, x: 0.642 },
+    ]);
+
+    const rEvents = [];
+    for (const s of seq) {
+      left.process(s, ctx);
+      rEvents.push(...right.process(s, ctx));
+    }
+
+    expect(rEvents.some((e) => e.phase === "started")).toBe(true);
+  });
 });
