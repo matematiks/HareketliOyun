@@ -310,4 +310,49 @@ describe("Shared PostureReference Real-World Scenarios (TDD)", () => {
       "calibrated"
     );
   });
+
+  it("Scenario 6 (Upper-body-only calibration status): reports calibrated-upper-only when hips are missing, then calibrated once hips appear", () => {
+    const dispatcher = new MovementEventDispatcher();
+    const pipeline = new MovementEventPipeline(
+      dispatcher,
+      createStandardMotionDetectorFactories()
+    );
+
+    // Build shoulder-only frames (hips invalid)
+    const upperOnlyStates = buildMotionStates([
+      { ts: 1000 },
+      { ts: 1033 },
+      { ts: 1066 },
+      { ts: 1100 },
+    ]).map((s) => ({
+      ...s,
+      bodyScale: null,
+      joints: {
+        ...s.joints,
+        left_hip: { ...s.joints.left_hip, valid: false, position: null, velocity: null, confidence: 0.1 },
+        right_hip: { ...s.joints.right_hip, valid: false, position: null, velocity: null, confidence: 0.1 },
+      },
+    }));
+
+    for (const s of upperOnlyStates) {
+      pipeline.process(s);
+    }
+    expect(pipeline.getPostureCalibrationSnapshot("player-1").status).toBe(
+      "calibrated-upper-only"
+    );
+
+    // Once hips become visible & steady upright, status upgrades to full "calibrated"
+    const fullBodyStates = buildMotionStates([
+      { ts: 1140 },
+      { ts: 1180 },
+      { ts: 1220 },
+      { ts: 1260 },
+    ]);
+    for (const s of fullBodyStates) {
+      pipeline.process(s);
+    }
+    expect(pipeline.getPostureCalibrationSnapshot("player-1").status).toBe(
+      "calibrated"
+    );
+  });
 });

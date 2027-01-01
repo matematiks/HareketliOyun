@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { createStandardMotionDetectorFactories } from "../../events/index.ts";
 import { GuidedTestRunner } from "../../events/GuidedTestRunner.ts";
-import { MotionDiagnosticRecorder } from "../../events/MotionDiagnosticRecorder.ts";
+import {
+  DEFAULT_MAX_RECORDED_FRAMES,
+  MotionDiagnosticRecorder,
+  replayRecordedSessionSync,
+} from "../../events/MotionDiagnosticRecorder.ts";
 import type { MotionEvent } from "../../events/MotionEventsAPI.ts";
 import { MovementEventDispatcher } from "../../events/MovementEventDispatcher.ts";
 import { MovementEventPipeline } from "../../events/MovementEventPipeline.ts";
@@ -160,6 +164,130 @@ describe("MotionDiagnosticRecorder (Diagnostics & Replay)", () => {
 
     expect(replayEvents.map((e) => ({ action: e.action, phase: e.phase, ts: e.timestamp }))).toEqual(
       liveEvents.map((e) => ({ action: e.action, phase: e.phase, ts: e.timestamp }))
+    );
+  });
+
+  it("uses >= 20000 default frame limit, preserves calibration head & flags overflow cleanly", () => {
+    const defaultRecorder = new MotionDiagnosticRecorder();
+    expect(defaultRecorder.getMaxFrames()).toBeGreaterThanOrEqual(20000);
+    expect(DEFAULT_MAX_RECORDED_FRAMES).toBeGreaterThanOrEqual(20000);
+
+    const bounded = new MotionDiagnosticRecorder(4, 50);
+    bounded.start("action", "1280×720");
+    const inputs = buildRawInputs([
+      { ts: 1000 },
+      { ts: 1033 },
+      { ts: 1066 },
+      { ts: 1100 },
+      { ts: 1133 },
+      { ts: 1166 },
+    ]);
+    for (const f of inputs) {
+      bounded.recordPoseFrame(f);
+    }
+    bounded.stop();
+
+    const bundle = bounded.buildBundle();
+    expect(bounded.isFrameLimitExceeded()).toBe(true);
+    expect(bounded.getDroppedRecordedFrames()).toBe(2);
+    expect(bundle.frameLimitExceeded).toBe(true);
+    expect(bundle.droppedRecordedFrames).toBe(2);
+    expect(bundle.frames).toHaveLength(4);
+    // Calibration/head timestamps preserved (1000..1100, NOT shifted off!)
+    expect(bundle.frames.map((f) => f.timestamp)).toEqual([1000, 1033, 1066, 1100]);
+  });
+
+  it("records begin/complete manual calibration markers and replays exact same events as live run", () => {
+    const recorder = new MotionDiagnosticRecorder();
+    const dispatcher = new MovementEventDispatcher();
+    const pipeline = new MovementEventPipeline(
+      dispatcher,
+      createStandardMotionDetectorFactories()
+    );
+    const engine = new MotionEngine({ profile: "raw" });
+    const liveEvents: MotionEvent[] = [];
+    dispatcher.subscribe((evt) => {
+      liveEvents.push(evt);
+      recorder.recordEvent(evt);
+    });
+
+    recorder.start("raw", "1280×720");
+
+    // Manual calibration begins BEFORE frame 0 while user sits/walks into place for frames 0..3
+    recorder.recordCalibrationMarker({
+      type: "begin",
+      countdownSeconds: 3,
+      playerId: "player-1",
+      timestamp: 950,
+    });
+    pipeline.beginManualCalibration(3, "player-1", 950);
+
+    const preCalibrationFrames = buildRawInputs([
+      { ts: 1000, shoulderY: 0.5, hipY: 0.72 },
+      { ts: 1033, shoulderY: 0.5, hipY: 0.72 },
+      { ts: 1066, shoulderY: 0.5, hipY: 0.72 },
+      { ts: 1100, shoulderY: 0.5, hipY: 0.72 },
+    ]);
+    for (const f of preCalibrationFrames) {
+      recorder.recordPoseFrame(f);
+      pipeline.process(engine.processPoseFrame(f));
+    }
+
+    // Countdown completes cleanly before frame 4 -> now standing frames lock calibration, then crouch triggers
+    recorder.recordCalibrationMarker({
+      type: "complete",
+      playerId: "player-1",
+      timestamp: 1120,
+    });
+    pipeline.completeManualCalibration("player-1");
+
+    const postCalibrationFrames = buildRawInputs([
+      { ts: 1140, shoulderY: 0.35, hipY: 0.6 },
+      { ts: 1173, shoulderY: 0.35, hipY: 0.6 },
+      { ts: 1206, shoulderY: 0.35, hipY: 0.6 },
+      { ts: 1240, shoulderY: 0.35, hipY: 0.6 },
+      { ts: 1280, shoulderY: 0.43, hipY: 0.69 },
+      { ts: 1320, shoulderY: 0.43, hipY: 0.69 },
+      { ts: 1370, shoulderY: 0.43, hipY: 0.69 },
+    ]);
+    for (const f of postCalibrationFrames) {
+      recorder.recordPoseFrame(f);
+      pipeline.process(engine.processPoseFrame(f));
+    }
+    recorder.stop();
+
+    const parsed = MotionDiagnosticRecorder.parseBundle(
+      JSON.stringify(recorder.buildBundle())
+    );
+    expect(parsed.calibrationMarkers).toHaveLength(2);
+
+    const replayDispatcher = new MovementEventDispatcher();
+    const replayPipeline = new MovementEventPipeline(
+      replayDispatcher,
+      createStandardMotionDetectorFactories()
+    );
+    const replayEngine = new MotionEngine({ profile: parsed.profile });
+    const replayEvents = replayRecordedSessionSync(
+      parsed,
+      replayEngine,
+      replayPipeline
+    );
+
+    expect(liveEvents.some((e) => e.action === "CROUCH" && e.phase === "started")).toBe(
+      true
+    );
+    expect(
+      replayEvents.map((e) => ({
+        action: e.action,
+        phase: e.phase,
+        ts: e.timestamp,
+      }))
+    ).toEqual(
+      liveEvents.map((e) => ({
+        action: e.action,
+        phase: e.phase,
+        ts: e.timestamp,
+      }))
     );
   });
 });

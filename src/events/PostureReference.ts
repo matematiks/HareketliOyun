@@ -7,7 +7,11 @@ import {
   toIsotropicX,
 } from "./IsotropicCoords.ts";
 
-export type PostureCalibrationStatus = "waiting" | "counting-down" | "calibrated";
+export type PostureCalibrationStatus =
+  | "waiting"
+  | "counting-down"
+  | "calibrated-upper-only"
+  | "calibrated";
 
 export interface PostureObservation {
   validForMove: boolean;
@@ -95,9 +99,8 @@ export class PostureReference {
 
   public getStatus(): PostureCalibrationStatus {
     if (this.manualHold) return "counting-down";
-    if (this.isMoveCalibrated() && (this.isCrouchCalibrated() || this.baselineIsoX !== null)) {
-      // Require full crouch + move calibration once hips have been seen, or move baseline ready
-      return this.isCrouchCalibrated() ? "calibrated" : "calibrated";
+    if (this.isMoveCalibrated()) {
+      return this.isCrouchCalibrated() ? "calibrated" : "calibrated-upper-only";
     }
     return "waiting";
   }

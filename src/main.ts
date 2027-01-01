@@ -16,7 +16,10 @@ import { AvatarEngine } from "./avatar/AvatarEngine.ts";
 import { createStandardMotionDetectorFactories } from "./events/index.ts";
 import { EventMonitorStore } from "./events/EventMonitorStore.ts";
 import { GuidedTestRunner } from "./events/GuidedTestRunner.ts";
-import { MotionDiagnosticRecorder } from "./events/MotionDiagnosticRecorder.ts";
+import {
+  applyCalibrationMarkersAtIndex,
+  MotionDiagnosticRecorder,
+} from "./events/MotionDiagnosticRecorder.ts";
 import { MovementEventDispatcher } from "./events/MovementEventDispatcher.ts";
 import { MovementEventPipeline } from "./events/MovementEventPipeline.ts";
 import { HumanVisionController } from "./human/HumanVisionController.ts";
@@ -43,7 +46,7 @@ const avatarEngine = new AvatarEngine(avatarCanvas);
 humanVision.setAvatarRenderTimeGetter(() => avatarEngine.getLastRenderTimeMs());
 void humanVision.initializeModel();
 
-const diagnosticRecorder = new MotionDiagnosticRecorder(6000, 3000);
+const diagnosticRecorder = new MotionDiagnosticRecorder(20000, 10000);
 const eventDispatcher = new MovementEventDispatcher();
 const eventPipeline = new MovementEventPipeline(
   eventDispatcher,
@@ -173,9 +176,16 @@ function syncRecordingUi(extraLabel?: string): void {
     ? "Kaydı Durdur"
     : "Kayıt Başlat";
   btnRecDownload.disabled = frameCount === 0;
-  recStatusText.textContent = extraLabel
-    ? extraLabel
-    : `Kayıt: ${frameCount} kare • ${diagCount} teşhis${diagnosticRecorder.isRecording() ? " (kayıtta)" : ""}`;
+  if (extraLabel) {
+    recStatusText.textContent = extraLabel;
+    recStatusText.style.color = "";
+  } else if (diagnosticRecorder.isFrameLimitExceeded()) {
+    recStatusText.textContent = `⚠ Kayıt sınırı doldu (${diagnosticRecorder.getMaxFrames()} kare — ${diagnosticRecorder.getDroppedRecordedFrames()} yeni kare atlandı)`;
+    recStatusText.style.color = "#fde047";
+  } else {
+    recStatusText.textContent = `Kayıt: ${frameCount} kare • ${diagCount} teşhis${diagnosticRecorder.isRecording() ? " (kayıtta)" : ""}`;
+    recStatusText.style.color = "";
+  }
 
   if (diagCount !== lastRenderedDiagCount) {
     lastRenderedDiagCount = diagCount;
@@ -272,12 +282,24 @@ inputRecFile.addEventListener("change", async () => {
     let idx = 0;
     const playNext = () => {
       if (idx >= bundle.frames.length) {
+        applyCalibrationMarkersAtIndex(
+          bundle.calibrationMarkers,
+          bundle.frames.length,
+          eventPipeline
+        );
+        syncCalibrationBadge();
         diagnosticRecorder.stop();
         syncRecordingUi(
           `Tekrar oynatma bitti (${bundle.frames.length} kare, ${diagnosticRecorder.getDiagnostics().length} teşhis)`
         );
         return;
       }
+      applyCalibrationMarkersAtIndex(
+        bundle.calibrationMarkers,
+        idx,
+        eventPipeline
+      );
+      syncCalibrationBadge();
       const frame = bundle.frames[idx]!;
       diagnosticRecorder.recordPoseFrame(frame);
       humanVision.getMotionEngine().processPoseFrame(frame);
@@ -396,7 +418,7 @@ btnGuidedStart.addEventListener("click", async () => {
     activeCam.active ? `${activeCam.width}×${activeCam.height}` : "1280×720"
   );
   guidedTestRunner.start(now);
-  eventPipeline.beginManualCalibration(6, "player-1", now);
+  beginTrackedManualCalibration(6, "player-1", now);
   syncCalibrationBadge();
   syncRecordingUi();
   renderEventMonitor(humanVision.getMotionState().trackingStatus);
@@ -410,7 +432,7 @@ btnGuidedStart.addEventListener("click", async () => {
       eventPipeline.tickManualCalibration(res.calibrationCountdownTick, "player-1");
       syncCalibrationBadge();
     } else if (res.calibrationCountdownCompleted) {
-      eventPipeline.completeManualCalibration("player-1");
+      completeTrackedManualCalibration("player-1", t);
       syncCalibrationBadge();
     }
     if (res.stageChanged) {
@@ -431,7 +453,7 @@ btnGuidedStart.addEventListener("click", async () => {
 
 btnGuidedNext.addEventListener("click", () => {
   if (guidedTestRunner.getStage() === "calibration") {
-    eventPipeline.completeManualCalibration("player-1");
+    completeTrackedManualCalibration("player-1");
     syncCalibrationBadge();
   }
   guidedTestRunner.skipStep(performance.now());
@@ -523,6 +545,44 @@ humanVision.subscribeLoopError((message) => {
   showRuntimeLoopError(message);
 });
 
+function beginTrackedManualCalibration(
+  seconds: number,
+  playerId = "player-1",
+  timestamp = performance.now()
+): void {
+  eventPipeline.beginManualCalibration(seconds, playerId, timestamp);
+  diagnosticRecorder.recordCalibrationMarker({
+    type: "begin",
+    countdownSeconds: seconds,
+    playerId,
+    timestamp,
+  });
+}
+
+function completeTrackedManualCalibration(
+  playerId = "player-1",
+  timestamp = performance.now()
+): void {
+  eventPipeline.completeManualCalibration(playerId);
+  diagnosticRecorder.recordCalibrationMarker({
+    type: "complete",
+    playerId,
+    timestamp,
+  });
+}
+
+function cancelTrackedManualCalibration(
+  playerId = "player-1",
+  timestamp = performance.now()
+): void {
+  eventPipeline.cancelManualCalibration(playerId);
+  diagnosticRecorder.recordCalibrationMarker({
+    type: "cancel",
+    playerId,
+    timestamp,
+  });
+}
+
 function syncCalibrationBadge(): void {
   const snap = eventPipeline.getPostureCalibrationSnapshot("player-1");
   const key = `${snap.status}:${snap.countdownSeconds}`;
@@ -537,6 +597,10 @@ function syncCalibrationBadge(): void {
     calibStatusBadge.textContent = "Duruş: Kalibre";
     calibStatusBadge.className = "calib-badge calib-ready";
     btnCalibrate.textContent = "Kalibre et";
+  } else if (snap.status === "calibrated-upper-only") {
+    calibStatusBadge.textContent = "Kalibre (yalnız üst gövde)";
+    calibStatusBadge.className = "calib-badge calib-waiting";
+    btnCalibrate.textContent = "Kalibre et";
   } else {
     calibStatusBadge.textContent = "Duruş: Bekliyor";
     calibStatusBadge.className = "calib-badge calib-waiting";
@@ -549,7 +613,7 @@ function stopCalibrationCountdown(): void {
     window.clearInterval(calibrationCountdownTimer);
     calibrationCountdownTimer = null;
   }
-  eventPipeline.cancelManualCalibration("player-1");
+  cancelTrackedManualCalibration("player-1");
   syncCalibrationBadge();
 }
 
@@ -568,7 +632,7 @@ function resetEventsAndMonitor(statusLabel = "IDLE"): void {
 btnCalibrate.addEventListener("click", () => {
   stopCalibrationCountdown();
   let remaining = 3;
-  eventPipeline.beginManualCalibration(remaining, "player-1", performance.now());
+  beginTrackedManualCalibration(remaining, "player-1", performance.now());
   syncCalibrationBadge();
 
   calibrationCountdownTimer = window.setInterval(() => {
@@ -578,7 +642,7 @@ btnCalibrate.addEventListener("click", () => {
         window.clearInterval(calibrationCountdownTimer);
         calibrationCountdownTimer = null;
       }
-      eventPipeline.completeManualCalibration("player-1");
+      completeTrackedManualCalibration("player-1");
       syncCalibrationBadge();
       return;
     }
