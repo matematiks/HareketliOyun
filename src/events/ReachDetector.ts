@@ -21,6 +21,7 @@ interface ReachCandidate {
   position: { x: number; y: number };
   dxShoulderNorm: number;
   cosAngle: number;
+  notHorizontal: boolean;
 }
 
 const OPPOSITE_ARM_SUPPRESS_MS = 220;
@@ -289,9 +290,11 @@ export class LateralReachDetector implements ActionDetector {
                 ? "reach:cooldown"
                 : bestRaw.cosAngle > -0.5
                   ? "reach:elbow-angle"
-                  : bestRaw.magnitude < 0.95 * REFERENCE_ASPECT_RATIO
-                    ? "reach:low-center-dx"
-                    : "reach:low-shoulder-dx"),
+                  : bestRaw.notHorizontal
+                    ? "reach:not-horizontal"
+                    : bestRaw.magnitude < 0.8 * REFERENCE_ASPECT_RATIO
+                      ? "reach:low-center-dx"
+                      : "reach:low-shoulder-dx"),
             scale: Number(scale.toFixed(4)),
             reachDxCenterNorm: Number(bestRaw.magnitude.toFixed(4)),
             reachDxShoulderNorm: Number(bestRaw.dxShoulderNorm.toFixed(4)),
@@ -451,20 +454,29 @@ export class LateralReachDetector implements ActionDetector {
     const magnitude = dxCenter / scale;
     const position = { x: w.position.x, y: w.position.y };
 
+    const aboveShoulderNorm = (s.position.y - w.position.y) / scale;
+    const dyShoulder = Math.abs(w.position.y - s.position.y);
+    const isHorizontalEnter =
+      aboveShoulderNorm <= 0.22 && dyShoulder <= dxShoulder * 1.05;
+    const isHorizontalHold =
+      aboveShoulderNorm <= 0.35 && dyShoulder <= dxShoulder * 1.25;
+
     // Horizontal thresholds scaled by 4/3 (REFERENCE_ASPECT_RATIO) to preserve exact 4:3 behavior
     const k = REFERENCE_ASPECT_RATIO;
     const passesEnterGeometry =
+      isHorizontalEnter &&
       cosAngle <= -0.5 &&
       dxElbowFromShoulder >= 0.1 * k * scale &&
       dxWristFromElbow >= 0.1 * k * scale &&
-      dxCenter >= 0.95 * k * scale &&
+      dxCenter >= 0.8 * k * scale &&
       dxShoulder >= 0.55 * k * scale;
 
     const passesHoldGeometry =
+      isHorizontalHold &&
       cosAngle <= -0.17 &&
       dxElbowFromShoulder >= 0.04 * k * scale &&
       dxWristFromElbow >= 0.04 * k * scale &&
-      dxCenter > 0.65 * k * scale &&
+      dxCenter > 0.55 * k * scale &&
       dxShoulder > 0.25 * k * scale;
 
     const candidate: ReachCandidate = {
@@ -474,6 +486,7 @@ export class LateralReachDetector implements ActionDetector {
       position,
       dxShoulderNorm: dxShoulder / scale,
       cosAngle,
+      notHorizontal: !isHorizontalEnter,
     };
 
     return {

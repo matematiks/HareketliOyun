@@ -208,4 +208,63 @@ describe("ReachDetector: REACH_LEFT & REACH_RIGHT (Aşama 2 - TDD)", () => {
     expect(lLater[0]!.action).toBe("REACH_LEFT");
     expect(lLater[0]!.phase).toBe("started");
   });
+
+  it("rejects upward overhead arm sweeps (HAND_RAISE trajectory) and detects real left reach at dxCenter ~ 1.15 * scale", () => {
+    const { left, right } = createReachDetectorPair();
+    const ctx = createContext();
+
+    // Upward diagonal sweep toward overhead (rightWrist above shoulder by 0.32 * scale = 0.08 -> y = 0.32)
+    const overheadSweep = {
+      rightElbow: { x: 0.67, y: 0.36 },
+      rightWrist: { x: 0.74, y: 0.32 },
+    };
+    right.process(makeReachState(1000, overheadSweep), ctx);
+    expect(right.process(makeReachState(1090, overheadSweep), ctx)).toEqual([]);
+
+    // Real horizontal left reach with slight torso lean toward target (dxCenter ~ 1.15 * scale, dxShoulder ~ 0.88 * scale)
+    const leanLeftEngine = new MotionEngine({ profile: "raw" });
+    const makeLeanLeftState = (ts: number) =>
+      leanLeftEngine.processPoseFrame({
+        timestamp: ts,
+        frameId: 1,
+        mirrored: true,
+        detected: true,
+        status: "tracking",
+        landmarks: POSE_LANDMARK_NAMES.map((name, idx) => {
+          const lm: MotionRawLandmark = {
+            index: idx,
+            name,
+            x: 0.49,
+            y: 0.5,
+            z: 0,
+            confidence: 0.92,
+          };
+          if (idx === 11) {
+            lm.x = 0.44;
+            lm.y = 0.4;
+          } else if (idx === 12) {
+            lm.x = 0.62;
+            lm.y = 0.4;
+          } else if (idx === 13) {
+            lm.x = 0.36;
+            lm.y = 0.4;
+          } else if (idx === 15) {
+            lm.x = 0.275;
+            lm.y = 0.4;
+          } else if (idx === 23) {
+            lm.x = 0.43;
+            lm.y = 0.65;
+          } else if (idx === 24) {
+            lm.x = 0.55;
+            lm.y = 0.65;
+          }
+          return lm;
+        }),
+      });
+    left.process(makeLeanLeftState(1200), ctx);
+    const started = left.process(makeLeanLeftState(1290), ctx);
+    expect(started).toHaveLength(1);
+    expect(started[0]!.action).toBe("REACH_LEFT");
+    expect(started[0]!.phase).toBe("started");
+  });
 });
