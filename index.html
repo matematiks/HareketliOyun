@@ -106,8 +106,19 @@
       </section>
 
       <section class="panel telemetry-panel">
-        <h2>Live Telemetry</h2>
-        <div id="telemetry-root"></div>
+        <div id="event-monitor-panel">
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+            <h2 style="margin:0;">Motion Event Monitor (Last 50)</h2>
+            <button id="btn-clear-events" class="btn">Clear Log</button>
+          </div>
+          <p id="event-tracking-status" class="subtitle mono" style="margin:0 0 8px;">Tracking: IDLE • Active Actions: None</p>
+          <div id="event-active-pills" class="event-pills"></div>
+          <div id="event-log-root" class="event-log mono"></div>
+        </div>
+        <div id="legacy-telemetry-wrap">
+          <h2>Live Telemetry</h2>
+          <div id="telemetry-root"></div>
+        </div>
       </section>
     </main>
 

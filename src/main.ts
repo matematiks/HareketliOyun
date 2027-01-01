@@ -13,6 +13,10 @@ import {
   type ManualTestScenario,
 } from "./debug/TestScenarios.ts";
 import { AvatarEngine } from "./avatar/AvatarEngine.ts";
+import { createStandardMotionDetectorFactories } from "./events/index.ts";
+import { EventMonitorStore } from "./events/EventMonitorStore.ts";
+import { MovementEventDispatcher } from "./events/MovementEventDispatcher.ts";
+import { MovementEventPipeline } from "./events/MovementEventPipeline.ts";
 import { HumanVisionController } from "./human/HumanVisionController.ts";
 import {
   formatBenchmarkReport,
@@ -37,10 +41,22 @@ const avatarEngine = new AvatarEngine(avatarCanvas);
 humanVision.setAvatarRenderTimeGetter(() => avatarEngine.getLastRenderTimeMs());
 void humanVision.initializeModel();
 
-// Avatar consumes ONLY MotionOutputAPI (ContinuousMotionState)
+const eventDispatcher = new MovementEventDispatcher();
+const eventPipeline = new MovementEventPipeline(
+  eventDispatcher,
+  createStandardMotionDetectorFactories()
+);
+const eventMonitorStore = new EventMonitorStore(50);
+eventDispatcher.subscribe((evt) => {
+  eventMonitorStore.record(evt);
+});
+
+// Avatar and MovementEventPipeline consume ONLY MotionOutputAPI (ContinuousMotionState)
 humanVision.getMotionEngine().subscribe((motionState) => {
   if (activeVisionMode === "human-pose") {
     avatarEngine.update(motionState);
+    eventPipeline.process(motionState);
+    renderEventMonitor(motionState.trackingStatus);
   }
 });
 
@@ -71,6 +87,56 @@ const cameraStatusText = document.getElementById("camera-status-text") as HTMLEl
 const poseTelemetryText = document.getElementById("pose-telemetry-text") as HTMLElement;
 const qualityTelemetryText = document.getElementById("quality-telemetry-text") as HTMLElement;
 const benchmarkResultText = document.getElementById("benchmark-result-text") as HTMLElement;
+const eventMonitorPanel = document.getElementById("event-monitor-panel") as HTMLElement;
+const legacyTelemetryWrap = document.getElementById("legacy-telemetry-wrap") as HTMLElement;
+const eventTrackingStatus = document.getElementById("event-tracking-status") as HTMLElement;
+const eventActivePills = document.getElementById("event-active-pills") as HTMLElement;
+const eventLogRoot = document.getElementById("event-log-root") as HTMLElement;
+const btnClearEvents = document.getElementById("btn-clear-events") as HTMLButtonElement;
+
+function renderEventMonitor(trackingStatus: string): void {
+  const active = eventMonitorStore.getActiveActions();
+  const activeSummary =
+    active.length > 0
+      ? active
+          .map((a) => `${a.action}${a.side ? `(${a.side})` : ""}`)
+          .join(", ")
+      : "None";
+  eventTrackingStatus.textContent = `Tracking: ${trackingStatus.toUpperCase()} • Active Actions: ${activeSummary}`;
+
+  eventActivePills.innerHTML = active
+    .map(
+      (a) =>
+        `<span class="event-pill">${a.action}${a.side ? ` · ${a.side}` : ""} · ${Math.round(a.confidence * 100)}%</span>`
+    )
+    .join("");
+
+  const recent = eventMonitorStore.getRecentEvents();
+  if (recent.length === 0) {
+    eventLogRoot.innerHTML = `<span class="subtitle">No motion events recorded yet.</span>`;
+    return;
+  }
+  eventLogRoot.innerHTML = recent
+    .map((e) => {
+      const reason = e.endReason ? ` (${e.endReason})` : "";
+      const side = e.side ? ` [${e.side}]` : "";
+      const cls =
+        e.phase === "started" ? "event-phase-started" : "event-phase-ended";
+      return `<div class="event-log-row"><span class="${cls}">${e.action}${side} → ${e.phase.toUpperCase()}${reason}</span><span>conf:${Math.round(e.confidence * 100)}% | t:${e.timestamp.toFixed(0)}ms</span></div>`;
+    })
+    .join("");
+}
+
+function resetEventsAndMonitor(statusLabel = "IDLE"): void {
+  eventPipeline.reset();
+  eventMonitorStore.clearActive();
+  renderEventMonitor(statusLabel);
+}
+
+btnClearEvents.addEventListener("click", () => {
+  eventMonitorStore.clearAll();
+  renderEventMonitor(humanVision.getMotionState().trackingStatus);
+});
 
 const benchmarkRecorder = new MotionBenchmarkRecorder();
 
@@ -98,6 +164,9 @@ humanVision.getCameraManager().subscribeStatus((status) => {
     cameraStatusText.textContent = formatCameraStatus(status);
     if (!status.active) {
       avatarEngine.reset();
+      resetEventsAndMonitor(
+        status.connectionState === "disconnected" ? "DISCONNECTED" : "IDLE"
+      );
     }
   }
 });
@@ -146,9 +215,12 @@ const syncModeUi = () => {
   qualityTelemetryText.hidden = !isHuman;
   benchmarkResultText.hidden = !isHuman;
   avatarWrap.hidden = !isHuman;
+  eventMonitorPanel.hidden = !isHuman;
+  legacyTelemetryWrap.hidden = isHuman;
   if (isHuman) {
     humanVision.renderIdle();
     avatarEngine.renderIdle();
+    renderEventMonitor("IDLE");
   } else {
     preview.render(engine.getTelemetry(), videoEl, simulationActive);
   }
@@ -184,12 +256,14 @@ setVisionMode.addEventListener("change", () => {
   preview.clearTrail();
   humanVision.stop();
   avatarEngine.reset();
+  resetEventsAndMonitor("IDLE");
   engine.stopCamera();
   activeVisionMode = nextMode;
   syncModeUi();
 });
 
 const cleanupOnExit = () => {
+  resetEventsAndMonitor("IDLE");
   humanVision.dispose();
   engine.dispose();
 };
@@ -221,6 +295,7 @@ btnStop.addEventListener("click", () => {
   preview.clearTrail();
   humanVision.stop();
   avatarEngine.reset();
+  resetEventsAndMonitor("IDLE");
   engine.stopCamera();
 });
 
