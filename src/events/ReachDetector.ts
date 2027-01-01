@@ -19,6 +19,8 @@ interface ReachCandidate {
   confidence: number;
   magnitude: number;
   position: { x: number; y: number };
+  dxShoulderNorm: number;
+  cosAngle: number;
 }
 
 function elbowCosine(
@@ -169,8 +171,29 @@ export class LateralReachDetector implements ActionDetector {
 
     if (!this.active) {
       const winner = this.pickBestCandidate(leftEval.enterCandidate, rightEval.enterCandidate);
+      const bestRaw = this.pickBestCandidate(leftEval.rawCandidate, rightEval.rawCandidate);
       if (!winner || ts < this.cooldownUntil) {
         this.confirmStartedAt = null;
+        if (context.onDiagnostic && bestRaw) {
+          context.onDiagnostic({
+            timestamp: ts,
+            action: this.action,
+            decision: "rejected",
+            rejectionReason:
+              winner && ts < this.cooldownUntil
+                ? "reach:cooldown"
+                : bestRaw.cosAngle > -0.5
+                  ? "reach:elbow-angle"
+                  : bestRaw.magnitude < 0.95 * REFERENCE_ASPECT_RATIO
+                    ? "reach:low-center-dx"
+                    : "reach:low-shoulder-dx",
+            scale: Number(scale.toFixed(4)),
+            reachDxCenterNorm: Number(bestRaw.magnitude.toFixed(4)),
+            reachDxShoulderNorm: Number(bestRaw.dxShoulderNorm.toFixed(4)),
+            reachCosAngle: Number(bestRaw.cosAngle.toFixed(4)),
+            side: bestRaw.side,
+          });
+        }
         return [];
       }
       if (this.confirmStartedAt === null) {
@@ -182,6 +205,16 @@ export class LateralReachDetector implements ActionDetector {
         this.confirmStartedAt = null;
         this.lastConfidence = winner.confidence;
         this.lastPosition = winner.position;
+        context.onDiagnostic?.({
+          timestamp: ts,
+          action: this.action,
+          decision: "started",
+          scale: Number(scale.toFixed(4)),
+          reachDxCenterNorm: Number(winner.magnitude.toFixed(4)),
+          reachDxShoulderNorm: Number(winner.dxShoulderNorm.toFixed(4)),
+          reachCosAngle: Number(winner.cosAngle.toFixed(4)),
+          side: winner.side,
+        });
         return [
           context.createEvent({
             action: this.action,
@@ -194,6 +227,17 @@ export class LateralReachDetector implements ActionDetector {
           }),
         ];
       }
+      context.onDiagnostic?.({
+        timestamp: ts,
+        action: this.action,
+        decision: "suppressed",
+        rejectionReason: "reach:confirming",
+        scale: Number(scale.toFixed(4)),
+        reachDxCenterNorm: Number(winner.magnitude.toFixed(4)),
+        reachDxShoulderNorm: Number(winner.dxShoulderNorm.toFixed(4)),
+        reachCosAngle: Number(winner.cosAngle.toFixed(4)),
+        side: winner.side,
+      });
       return [];
     }
 
@@ -254,6 +298,7 @@ export class LateralReachDetector implements ActionDetector {
     valid: boolean;
     enterCandidate: ReachCandidate | null;
     holdCandidate: ReachCandidate | null;
+    rawCandidate: ReachCandidate | null;
   } {
     const s = state.joints[shoulderName];
     const e = state.joints[elbowName];
@@ -270,7 +315,12 @@ export class LateralReachDetector implements ActionDetector {
       e.confidence < minJointConfidence ||
       w.confidence < minJointConfidence
     ) {
-      return { valid: false, enterCandidate: null, holdCandidate: null };
+      return {
+        valid: false,
+        enterCandidate: null,
+        holdCandidate: null,
+        rawCandidate: null,
+      };
     }
 
     const anchorIsoX = toIsotropicX(centerX ?? s.position.x, aspectRatio);
@@ -304,12 +354,20 @@ export class LateralReachDetector implements ActionDetector {
       dxCenter > 0.65 * k * scale &&
       dxShoulder > 0.25 * k * scale;
 
-    const candidate: ReachCandidate = { side, confidence, magnitude, position };
+    const candidate: ReachCandidate = {
+      side,
+      confidence,
+      magnitude,
+      position,
+      dxShoulderNorm: dxShoulder / scale,
+      cosAngle,
+    };
 
     return {
       valid: true,
       enterCandidate: passesEnterGeometry ? candidate : null,
       holdCandidate: passesHoldGeometry ? candidate : null,
+      rawCandidate: candidate,
     };
   }
 

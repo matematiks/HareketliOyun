@@ -467,3 +467,13 @@ h2 {
   max-height: 220px;
   overflow-y: auto;
 }
+
+.guided-rec-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid #1e293b;
+}

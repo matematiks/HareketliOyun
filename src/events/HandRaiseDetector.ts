@@ -110,6 +110,14 @@ export class HandRaiseDetector implements ActionDetector {
 
     if (!wasActive && nowActive && activeSide) {
       this.currentSide = activeSide;
+      context.onDiagnostic?.({
+        timestamp: state.timestamp,
+        action: this.action,
+        decision: "started",
+        scale: Number(scale.toFixed(4)),
+        heightAboveShoulderNorm: Number(this.maxHeightAboveShoulderNorm(state, scale).toFixed(4)),
+        side: activeSide,
+      });
       return [
         context.createEvent({
           action: this.action,
@@ -153,7 +161,46 @@ export class HandRaiseDetector implements ActionDetector {
       ];
     }
 
+    if (!wasActive && !nowActive && context.onDiagnostic) {
+      const hNorm = this.maxHeightAboveShoulderNorm(state, scale);
+      const anyConfirming =
+        this.left.confirmStartedAt !== null || this.right.confirmStartedAt !== null;
+      const inCooldown =
+        state.timestamp < this.left.cooldownUntil &&
+        state.timestamp < this.right.cooldownUntil;
+      context.onDiagnostic({
+        timestamp: state.timestamp,
+        action: this.action,
+        decision: anyConfirming ? "suppressed" : "rejected",
+        rejectionReason: anyConfirming
+          ? "hand:confirming"
+          : inCooldown
+            ? "hand:cooldown"
+            : "hand:below-threshold",
+        scale: Number(scale.toFixed(4)),
+        heightAboveShoulderNorm: Number(hNorm.toFixed(4)),
+      });
+    }
+
     return [];
+  }
+
+  private maxHeightAboveShoulderNorm(
+    state: ContinuousMotionState,
+    scale: number
+  ): number {
+    let best = -1;
+    for (const [sName, wName] of [
+      ["left_shoulder", "left_wrist"],
+      ["right_shoulder", "right_wrist"],
+    ] as const) {
+      const s = state.joints[sName];
+      const w = state.joints[wName];
+      if (s.valid && w.valid && s.position && w.position && scale > 0) {
+        best = Math.max(best, (s.position.y - w.position.y) / scale);
+      }
+    }
+    return best;
   }
 
   private updateArm(

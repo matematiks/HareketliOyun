@@ -5,6 +5,7 @@ import {
   type ActionDetector,
   type ActionDetectorContext,
   type ActionDetectorFactory,
+  type DetectorDiagnosticEntry,
   type DetectorErrorListener,
   type MotionEvent,
   type MotionEventEndReason,
@@ -32,19 +33,23 @@ export interface PostureCalibrationSnapshot {
  * enforcing monotonic timestamps, shared PostureReference ownership, long-gap resets,
  * loss termination, and fault isolation.
  */
+export type DiagnosticListener = (entry: DetectorDiagnosticEntry) => void;
+
 export class MovementEventPipeline {
   private readonly dispatcher: MovementEventDispatcher;
   private readonly detectorFactories: readonly ActionDetectorFactory[];
   private readonly thresholds: MotionEventThresholdsConfig;
   private readonly eventFactory = new MotionEventFactory();
   private readonly onDetectorError?: DetectorErrorListener;
+  private onDiagnostic?: DiagnosticListener;
   private playerStates = new Map<string, PlayerDetectorState>();
 
   constructor(
     dispatcher: MovementEventDispatcher,
     detectorFactories: readonly ActionDetectorFactory[] = [],
     partialThresholds?: Partial<MotionEventThresholdsConfig>,
-    onDetectorError?: DetectorErrorListener
+    onDetectorError?: DetectorErrorListener,
+    onDiagnostic?: DiagnosticListener
   ) {
     this.dispatcher = dispatcher;
     this.detectorFactories = [...detectorFactories];
@@ -53,6 +58,11 @@ export class MovementEventPipeline {
       ...partialThresholds,
     };
     this.onDetectorError = onDetectorError;
+    this.onDiagnostic = onDiagnostic;
+  }
+
+  public setDiagnosticListener(listener?: DiagnosticListener): void {
+    this.onDiagnostic = listener;
   }
 
   public getThresholds(): MotionEventThresholdsConfig {
@@ -82,6 +92,7 @@ export class MovementEventPipeline {
       playerId,
       thresholds: this.thresholds,
       createEvent: (draft) => this.eventFactory.create(playerId, draft),
+      onDiagnostic: this.onDiagnostic,
     };
     const emitted: MotionEvent[] = [];
     this.closeAndResetAll(pState.detectors, timestamp, "reset", context, emitted);
@@ -126,6 +137,7 @@ export class MovementEventPipeline {
       playerId,
       thresholds: this.thresholds,
       createEvent: (draft) => this.eventFactory.create(playerId, draft),
+      onDiagnostic: this.onDiagnostic,
     };
 
     const emitted: MotionEvent[] = [];

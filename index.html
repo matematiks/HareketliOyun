@@ -132,6 +132,13 @@
               <pre id="guided-report-pre" class="guided-report-pre mono"></pre>
               <button id="btn-guided-copy" class="btn primary">Raporu Kopyala</button>
             </div>
+            <div class="guided-rec-bar">
+              <button id="btn-rec-toggle" class="btn">Kayıt Başlat</button>
+              <button id="btn-rec-download" class="btn" disabled>Kaydı + Teşhis İndir (JSON)</button>
+              <button id="btn-rec-replay" class="btn">Kayıttan Oynat (JSON)</button>
+              <input id="input-rec-file" type="file" accept=".json,application/json" hidden />
+              <span id="rec-status-text" class="subtitle mono">Kayıt: 0 kare • 0 teşhis</span>
+            </div>
           </div>
 
           <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
@@ -141,6 +148,8 @@
           <p id="event-tracking-status" class="subtitle mono" style="margin:0 0 8px;">Tracking: IDLE • Active Actions: None</p>
           <div id="event-active-pills" class="event-pills"></div>
           <div id="event-log-root" class="event-log mono"></div>
+          <h3 style="margin:12px 0 6px; font-size:0.9rem; color:#cbd5e1;">Teşhis Logu (Son 40 — Zaman, Aşama, signedDx/Vx, Ölçek, Reddetme)</h3>
+          <div id="diag-log-root" class="event-log mono" style="max-height:180px;"></div>
         </div>
         <div id="legacy-telemetry-wrap">
           <h2>Live Telemetry</h2>

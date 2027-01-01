@@ -70,10 +70,39 @@ export function createDefaultMotionEventThresholds(): MotionEventThresholdsConfi
   };
 }
 
+export type DiagnosticDecision =
+  | "started"
+  | "ongoing"
+  | "ended"
+  | "rejected"
+  | "suppressed"
+  | "calibrating";
+
+export interface DetectorDiagnosticEntry {
+  timestamp: number;
+  action: MotionActionType;
+  testStage?: string;
+  testSubphase?: string;
+  decision: DiagnosticDecision;
+  rejectionReason?: string;
+  signedDx?: number;
+  signedVx?: number;
+  scale?: number;
+  scaleRatio?: number;
+  hipDropNorm?: number;
+  shoulderDropNorm?: number;
+  heightAboveShoulderNorm?: number;
+  reachDxCenterNorm?: number;
+  reachDxShoulderNorm?: number;
+  reachCosAngle?: number;
+  side?: HandSide;
+}
+
 export interface ActionDetectorContext {
   playerId: string;
   thresholds: MotionEventThresholdsConfig;
   createEvent: (draft: MotionEventDraft) => MotionEvent;
+  onDiagnostic?: (entry: DetectorDiagnosticEntry) => void;
 }
 
 /**

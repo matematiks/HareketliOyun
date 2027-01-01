@@ -16,6 +16,7 @@ import { AvatarEngine } from "./avatar/AvatarEngine.ts";
 import { createStandardMotionDetectorFactories } from "./events/index.ts";
 import { EventMonitorStore } from "./events/EventMonitorStore.ts";
 import { GuidedTestRunner } from "./events/GuidedTestRunner.ts";
+import { MotionDiagnosticRecorder } from "./events/MotionDiagnosticRecorder.ts";
 import { MovementEventDispatcher } from "./events/MovementEventDispatcher.ts";
 import { MovementEventPipeline } from "./events/MovementEventPipeline.ts";
 import { HumanVisionController } from "./human/HumanVisionController.ts";
@@ -42,6 +43,7 @@ const avatarEngine = new AvatarEngine(avatarCanvas);
 humanVision.setAvatarRenderTimeGetter(() => avatarEngine.getLastRenderTimeMs());
 void humanVision.initializeModel();
 
+const diagnosticRecorder = new MotionDiagnosticRecorder(6000, 3000);
 const eventDispatcher = new MovementEventDispatcher();
 const eventPipeline = new MovementEventPipeline(
   eventDispatcher,
@@ -51,18 +53,27 @@ const eventPipeline = new MovementEventPipeline(
     showRuntimeLoopError(
       `Detector error (${action}): ${err instanceof Error ? err.message : String(err)}`
     );
+  },
+  (entry) => {
+    diagnosticRecorder.recordDiagnostic(entry);
   }
 );
 const eventMonitorStore = new EventMonitorStore(50);
 const guidedTestRunner = new GuidedTestRunner();
+diagnosticRecorder.setContextProvider(() =>
+  guidedTestRunner.getDiagnosticContext(performance.now())
+);
 let guidedTicker: number | null = null;
+let replayTimer: number | null = null;
 let monitorDirty = true;
 let lastRenderedTrackingStatus: string | null = null;
 let lastCalibrationUiKey: string | null = null;
 let calibrationCountdownTimer: number | null = null;
+let lastRenderedDiagCount = -1;
 
 eventDispatcher.subscribe((evt) => {
   eventMonitorStore.record(evt);
+  diagnosticRecorder.recordEvent(evt);
   if (guidedTestRunner.recordEvent(evt, performance.now())) {
     renderGuidedTestUi();
   }
@@ -88,6 +99,9 @@ humanVision.getMotionEngine().subscribe((motionState) => {
     }
     syncCalibrationBadge();
     renderEventMonitor(motionState.trackingStatus);
+    if (diagnosticRecorder.isRecording()) {
+      syncRecordingUi();
+    }
   }
 });
 
@@ -138,6 +152,151 @@ const guidedFeedback = document.getElementById("guided-feedback") as HTMLElement
 const guidedReportWrap = document.getElementById("guided-report-wrap") as HTMLElement;
 const guidedReportPre = document.getElementById("guided-report-pre") as HTMLElement;
 const btnGuidedCopy = document.getElementById("btn-guided-copy") as HTMLButtonElement;
+const btnRecToggle = document.getElementById("btn-rec-toggle") as HTMLButtonElement;
+const btnRecDownload = document.getElementById("btn-rec-download") as HTMLButtonElement;
+const btnRecReplay = document.getElementById("btn-rec-replay") as HTMLButtonElement;
+const inputRecFile = document.getElementById("input-rec-file") as HTMLInputElement;
+const recStatusText = document.getElementById("rec-status-text") as HTMLElement;
+const diagLogRoot = document.getElementById("diag-log-root") as HTMLElement;
+
+function stopReplay(): void {
+  if (replayTimer !== null) {
+    window.clearTimeout(replayTimer);
+    replayTimer = null;
+  }
+}
+
+function syncRecordingUi(extraLabel?: string): void {
+  const frameCount = diagnosticRecorder.getFrameCount();
+  const diagCount = diagnosticRecorder.getDiagnostics().length;
+  btnRecToggle.textContent = diagnosticRecorder.isRecording()
+    ? "Kaydı Durdur"
+    : "Kayıt Başlat";
+  btnRecDownload.disabled = frameCount === 0;
+  recStatusText.textContent = extraLabel
+    ? extraLabel
+    : `Kayıt: ${frameCount} kare • ${diagCount} teşhis${diagnosticRecorder.isRecording() ? " (kayıtta)" : ""}`;
+
+  if (diagCount !== lastRenderedDiagCount) {
+    lastRenderedDiagCount = diagCount;
+    const recentDiags = diagnosticRecorder.getDiagnostics().slice(-40).reverse();
+    if (recentDiags.length === 0) {
+      diagLogRoot.innerHTML = `<span class="subtitle">Henüz teşhis kaydı yok (Kayıt veya Rehberli Ön Test başlatın).</span>`;
+    } else {
+      diagLogRoot.innerHTML = recentDiags
+        .map((d) => {
+          const metrics: string[] = [];
+          if (d.signedDx !== undefined) metrics.push(`dx:${d.signedDx.toFixed(2)}`);
+          if (d.signedVx !== undefined) metrics.push(`vx:${d.signedVx.toFixed(2)}`);
+          if (d.scaleRatio !== undefined) metrics.push(`sRatio:${d.scaleRatio.toFixed(2)}`);
+          if (d.hipDropNorm !== undefined) metrics.push(`hipD:${d.hipDropNorm.toFixed(2)}`);
+          if (d.heightAboveShoulderNorm !== undefined) {
+            metrics.push(`handH:${d.heightAboveShoulderNorm.toFixed(2)}`);
+          }
+          if (d.reachDxCenterNorm !== undefined) {
+            metrics.push(`rDx:${d.reachDxCenterNorm.toFixed(2)}`);
+          }
+          const stage = d.testStage ? `${d.testStage}/${d.testSubphase ?? ""}` : "free";
+          const reason = d.rejectionReason ?? d.decision;
+          const cls =
+            d.decision === "started"
+              ? "event-phase-started"
+              : "event-phase-ended";
+          return `<div class="event-log-row"><span class="${cls}">${d.action} [${stage}] → ${reason}</span><span>${metrics.join(" ")} | t:${d.timestamp.toFixed(0)}ms</span></div>`;
+        })
+        .join("");
+    }
+  }
+}
+
+btnRecToggle.addEventListener("click", () => {
+  if (diagnosticRecorder.isRecording()) {
+    diagnosticRecorder.stop();
+  } else {
+    const cam = humanVision.getCameraManager().getStatus();
+    const res = cam.active ? `${cam.width}×${cam.height}` : setRes.value.replace("x", "×");
+    diagnosticRecorder.start(humanVision.getMotionProfile(), res);
+  }
+  syncRecordingUi();
+});
+
+btnRecDownload.addEventListener("click", () => {
+  const report =
+    guidedTestRunner.getStage() === "completed"
+      ? guidedTestRunner.buildReportMarkdown()
+      : undefined;
+  const bundle = diagnosticRecorder.buildBundle(report);
+  const blob = new Blob([JSON.stringify(bundle, null, 2)], {
+    type: "application/json",
+  });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `hareketlioyun-trace-${Date.now()}.json`;
+  a.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+});
+
+btnRecReplay.addEventListener("click", () => {
+  inputRecFile.value = "";
+  inputRecFile.click();
+});
+
+inputRecFile.addEventListener("change", async () => {
+  const file = inputRecFile.files?.[0];
+  if (!file) return;
+  try {
+    const text = await file.text();
+    const bundle = MotionDiagnosticRecorder.parseBundle(text);
+    if (bundle.frames.length === 0) {
+      alert("Kayıt dosyasında kare (frames) bulunamadı.");
+      return;
+    }
+
+    stopReplay();
+    stopCalibrationCountdown();
+    stopGuidedTest(true);
+    humanVision.stop();
+    engine.stopCamera();
+
+    humanVision.setMotionProfile(bundle.profile);
+    setMotionProfile.value = bundle.profile;
+    humanVision.getMotionEngine().reset();
+    avatarEngine.reset();
+    eventPipeline.reset();
+    eventMonitorStore.clearAll();
+    monitorDirty = true;
+    diagnosticRecorder.start(bundle.profile, bundle.resolution);
+    syncCalibrationBadge();
+
+    let idx = 0;
+    const playNext = () => {
+      if (idx >= bundle.frames.length) {
+        diagnosticRecorder.stop();
+        syncRecordingUi(
+          `Tekrar oynatma bitti (${bundle.frames.length} kare, ${diagnosticRecorder.getDiagnostics().length} teşhis)`
+        );
+        return;
+      }
+      const frame = bundle.frames[idx]!;
+      diagnosticRecorder.recordPoseFrame(frame);
+      humanVision.getMotionEngine().processPoseFrame(frame);
+      idx += 1;
+      syncRecordingUi(`Oynatılıyor: ${idx}/${bundle.frames.length} kare`);
+
+      const nextFrame = bundle.frames[idx];
+      const delayMs = nextFrame
+        ? Math.max(10, Math.min(80, nextFrame.timestamp - frame.timestamp))
+        : 16;
+      replayTimer = window.setTimeout(playNext, delayMs);
+    };
+    playNext();
+  } catch (err) {
+    alert(
+      `Kayıt oynatılamadı: ${err instanceof Error ? err.message : String(err)}`
+    );
+  }
+});
 
 function stopGuidedTest(cancelState = true): void {
   if (guidedTicker !== null) {
@@ -231,9 +390,15 @@ btnGuidedStart.addEventListener("click", async () => {
   eventMonitorStore.clearAll();
   monitorDirty = true;
   const now = performance.now();
+  const activeCam = humanVision.getCameraManager().getStatus();
+  diagnosticRecorder.start(
+    humanVision.getMotionProfile(),
+    activeCam.active ? `${activeCam.width}×${activeCam.height}` : "1280×720"
+  );
   guidedTestRunner.start(now);
   eventPipeline.beginManualCalibration(6, "player-1", now);
   syncCalibrationBadge();
+  syncRecordingUi();
   renderEventMonitor(humanVision.getMotionState().trackingStatus);
   renderGuidedTestUi();
 
@@ -252,9 +417,14 @@ btnGuidedStart.addEventListener("click", async () => {
       syncCalibrationBadge();
     }
     renderGuidedTestUi();
-    if (!guidedTestRunner.isRunning() && guidedTicker !== null) {
-      window.clearInterval(guidedTicker);
-      guidedTicker = null;
+    syncRecordingUi();
+    if (!guidedTestRunner.isRunning()) {
+      diagnosticRecorder.stop();
+      syncRecordingUi();
+      if (guidedTicker !== null) {
+        window.clearInterval(guidedTicker);
+        guidedTicker = null;
+      }
     }
   }, 250);
 });
@@ -267,12 +437,16 @@ btnGuidedNext.addEventListener("click", () => {
   guidedTestRunner.skipStep(performance.now());
   renderGuidedTestUi();
   if (!guidedTestRunner.isRunning() && guidedTicker !== null) {
+    diagnosticRecorder.stop();
+    syncRecordingUi();
     window.clearInterval(guidedTicker);
     guidedTicker = null;
   }
 });
 
 btnGuidedCancel.addEventListener("click", () => {
+  diagnosticRecorder.stop();
+  syncRecordingUi();
   stopCalibrationCountdown();
   stopGuidedTest(true);
 });
@@ -291,6 +465,7 @@ btnGuidedCopy.addEventListener("click", async () => {
 });
 
 renderGuidedTestUi();
+syncRecordingUi();
 
 function renderEventMonitor(trackingStatus: string): void {
   if (!monitorDirty && trackingStatus === lastRenderedTrackingStatus) {
@@ -455,11 +630,14 @@ humanVision.getCameraManager().subscribeStatus((status) => {
   }
 });
 
-humanVision.subscribe((tele, _frame, motion, quality) => {
+humanVision.subscribe((tele, frame, motion, quality) => {
   if (tele.errorMessage) {
     poseTelemetryText.textContent = `Pose Error: ${tele.errorMessage}`;
     qualityTelemetryText.textContent = "Pipeline (capture→render-submit): —";
     return;
+  }
+  if (frame) {
+    diagnosticRecorder.recordPoseFrame(frame);
   }
   guidedTestRunner.updateTelemetry({
     fps: tele.fps,
@@ -556,6 +734,8 @@ setVisionMode.addEventListener("change", () => {
 });
 
 const cleanupOnExit = () => {
+  stopReplay();
+  diagnosticRecorder.stop();
   resetEventsAndMonitor("IDLE");
   humanVision.dispose();
   engine.dispose();

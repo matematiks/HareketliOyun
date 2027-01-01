@@ -121,6 +121,7 @@ export class GuidedTestRunner {
   private calibrationEnoughTime = true;
 
   private actionIndex = 0;
+  private lastTargetMoveEndedAtMs = -Infinity;
   private results: GuidedActionResult[] = [];
   private approachEvents: Record<string, number> = {};
   private naturalFalseEvents: Record<string, number> = {};
@@ -150,6 +151,7 @@ export class GuidedTestRunner {
     this.calibrationCountdownDone = false;
     this.calibrationEnoughTime = true;
     this.actionIndex = 0;
+    this.lastTargetMoveEndedAtMs = -Infinity;
     this.results = ACTION_STEPS.map((s) => ({
       action: s.action,
       detected: 0,
@@ -250,7 +252,40 @@ export class GuidedTestRunner {
     return { stageChanged: false };
   }
 
+  public getDiagnosticContext(nowMs: number): {
+    testStage: string;
+    testSubphase: string;
+  } {
+    if (this.stage === "idle" || this.stage === "completed") {
+      return { testStage: this.stage, testSubphase: "idle" };
+    }
+    if (this.stage === "calibration") {
+      return { testStage: "calibration", testSubphase: "calibration" };
+    }
+    if (this.stage === "approach" || this.stage === "natural") {
+      return { testStage: this.stage, testSubphase: this.stage };
+    }
+    if (nowMs < this.settleUntilMs) {
+      return { testStage: this.stage, testSubphase: "settle" };
+    }
+    if (
+      (this.stage === "MOVE_LEFT" || this.stage === "MOVE_RIGHT") &&
+      nowMs - this.lastTargetMoveEndedAtMs <= 2200
+    ) {
+      return { testStage: this.stage, testSubphase: "return" };
+    }
+    return { testStage: this.stage, testSubphase: "action" };
+  }
+
   public recordEvent(event: MotionEvent, nowMs: number): boolean {
+    if (
+      event.phase === "ended" &&
+      (this.stage === "MOVE_LEFT" || this.stage === "MOVE_RIGHT") &&
+      event.action === this.stage
+    ) {
+      this.lastTargetMoveEndedAtMs = nowMs;
+      return false;
+    }
     if (event.phase !== "started") return false;
     if (this.stage === "idle" || this.stage === "completed" || this.stage === "calibration") {
       return false;
@@ -502,6 +537,7 @@ export class GuidedTestRunner {
 
   private enterActionStep(index: number, nowMs: number): void {
     this.actionIndex = index;
+    this.lastTargetMoveEndedAtMs = -Infinity;
     const spec = ACTION_STEPS[index]!;
     this.stage = spec.action;
     this.stageStartedAtMs = nowMs;

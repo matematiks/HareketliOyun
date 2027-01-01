@@ -145,6 +145,13 @@ export class LateralMoveDetector implements ActionDetector {
     if (!this.sharedRef.isMoveCalibrated()) {
       this.confirmStartedAt = null;
       this.sharedRef.setConfirmingMove(this.action, false);
+      context.onDiagnostic?.({
+        timestamp: ts,
+        action: this.action,
+        decision: "calibrating",
+        rejectionReason: "move:uncalibrated",
+        scale: Number(obs.scale.toFixed(4)),
+      });
       return [];
     }
 
@@ -157,6 +164,18 @@ export class LateralMoveDetector implements ActionDetector {
       if (this.sharedRef.activeOwner !== null || ts < this.cooldownUntil) {
         this.confirmStartedAt = null;
         this.sharedRef.setConfirmingMove(this.action, false);
+        context.onDiagnostic?.({
+          timestamp: ts,
+          action: this.action,
+          decision: "rejected",
+          rejectionReason:
+            this.sharedRef.activeOwner !== null
+              ? "move:other-owner-active"
+              : "move:cooldown",
+          signedDx: Number(signedDx.toFixed(4)),
+          signedVx: Number(signedVx.toFixed(4)),
+          scale: Number(obs.scale.toFixed(4)),
+        });
         return [];
       }
 
@@ -174,6 +193,14 @@ export class LateralMoveDetector implements ActionDetector {
           this.stopStartedAt = null;
           this.reverseStartedAt = null;
           this.peakIsoX = obs.isoX;
+          context.onDiagnostic?.({
+            timestamp: ts,
+            action: this.action,
+            decision: "started",
+            signedDx: Number(signedDx.toFixed(4)),
+            signedVx: Number(signedVx.toFixed(4)),
+            scale: Number(obs.scale.toFixed(4)),
+          });
           return [
             context.createEvent({
               action: this.action,
@@ -185,9 +212,28 @@ export class LateralMoveDetector implements ActionDetector {
             }),
           ];
         }
+        context.onDiagnostic?.({
+          timestamp: ts,
+          action: this.action,
+          decision: "suppressed",
+          rejectionReason: "move:confirming",
+          signedDx: Number(signedDx.toFixed(4)),
+          signedVx: Number(signedVx.toFixed(4)),
+          scale: Number(obs.scale.toFixed(4)),
+        });
       } else {
         this.confirmStartedAt = null;
         this.sharedRef.setConfirmingMove(this.action, false);
+        context.onDiagnostic?.({
+          timestamp: ts,
+          action: this.action,
+          decision: "rejected",
+          rejectionReason:
+            signedDx >= 0.42 * k ? "move:low-vx" : "move:low-dx",
+          signedDx: Number(signedDx.toFixed(4)),
+          signedVx: Number(signedVx.toFixed(4)),
+          scale: Number(obs.scale.toFixed(4)),
+        });
       }
       return [];
     }
@@ -208,6 +254,15 @@ export class LateralMoveDetector implements ActionDetector {
         const turnaroundIsoX = this.peakIsoX ?? obs.isoX;
         this.finishMove(ts, cooldownMs);
         this.sharedRef.anchorMoveBaseline(turnaroundIsoX);
+        context.onDiagnostic?.({
+          timestamp: ts,
+          action: this.action,
+          decision: "ended",
+          rejectionReason: "ended:reversal",
+          signedDx: Number(signedDx.toFixed(4)),
+          signedVx: Number(signedVx.toFixed(4)),
+          scale: Number(obs.scale.toFixed(4)),
+        });
         return [
           context.createEvent({
             action: this.action,
@@ -231,6 +286,15 @@ export class LateralMoveDetector implements ActionDetector {
       if (ts - this.stopStartedAt >= 110) {
         this.finishMove(ts, cooldownMs);
         this.sharedRef.anchorMoveBaseline(obs.isoX);
+        context.onDiagnostic?.({
+          timestamp: ts,
+          action: this.action,
+          decision: "ended",
+          rejectionReason: "ended:stopped",
+          signedDx: Number(signedDx.toFixed(4)),
+          signedVx: Number(signedVx.toFixed(4)),
+          scale: Number(obs.scale.toFixed(4)),
+        });
         return [
           context.createEvent({
             action: this.action,
@@ -250,6 +314,15 @@ export class LateralMoveDetector implements ActionDetector {
     if (signedDx <= 0.18 * k && signedVx <= 0.05 * k) {
       this.finishMove(ts, cooldownMs);
       this.sharedRef.anchorMoveBaseline(obs.isoX);
+      context.onDiagnostic?.({
+        timestamp: ts,
+        action: this.action,
+        decision: "ended",
+        rejectionReason: "ended:retreated",
+        signedDx: Number(signedDx.toFixed(4)),
+        signedVx: Number(signedVx.toFixed(4)),
+        scale: Number(obs.scale.toFixed(4)),
+      });
       return [
         context.createEvent({
           action: this.action,

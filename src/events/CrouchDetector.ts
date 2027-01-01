@@ -125,11 +125,22 @@ export class CrouchDetector implements ActionDetector {
 
     const hipDropNorm = (obs.hipY - baseHipY) / baseScale;
     const shoulderDropNorm = (obs.shoulderY - baseShoulderY) / baseScale;
+    const scaleRatio = baseScale > 0 ? obs.scale / baseScale : 1;
 
     if (!this.active) {
       if (ts < this.cooldownUntil) {
         this.confirmStartedAt = null;
         this.sharedRef.setConfirmingCrouch(false);
+        context.onDiagnostic?.({
+          timestamp: ts,
+          action: this.action,
+          decision: "rejected",
+          rejectionReason: "crouch:cooldown",
+          scale: Number(obs.scale.toFixed(4)),
+          scaleRatio: Number(scaleRatio.toFixed(4)),
+          hipDropNorm: Number(hipDropNorm.toFixed(4)),
+          shoulderDropNorm: Number(shoulderDropNorm.toFixed(4)),
+        });
         return [];
       }
 
@@ -144,6 +155,15 @@ export class CrouchDetector implements ActionDetector {
           this.sharedRef.activeCrouch = true;
           this.sharedRef.setConfirmingCrouch(false);
           this.confirmStartedAt = null;
+          context.onDiagnostic?.({
+            timestamp: ts,
+            action: this.action,
+            decision: "started",
+            scale: Number(obs.scale.toFixed(4)),
+            scaleRatio: Number(scaleRatio.toFixed(4)),
+            hipDropNorm: Number(hipDropNorm.toFixed(4)),
+            shoulderDropNorm: Number(shoulderDropNorm.toFixed(4)),
+          });
           return [
             context.createEvent({
               action: this.action,
@@ -155,9 +175,35 @@ export class CrouchDetector implements ActionDetector {
             }),
           ];
         }
+        context.onDiagnostic?.({
+          timestamp: ts,
+          action: this.action,
+          decision: "suppressed",
+          rejectionReason: "crouch:confirming",
+          scale: Number(obs.scale.toFixed(4)),
+          scaleRatio: Number(scaleRatio.toFixed(4)),
+          hipDropNorm: Number(hipDropNorm.toFixed(4)),
+          shoulderDropNorm: Number(shoulderDropNorm.toFixed(4)),
+        });
       } else {
         this.confirmStartedAt = null;
         this.sharedRef.setConfirmingCrouch(false);
+        const reason =
+          hipDropNorm >= 0.26
+            ? "crouch:low-shoulder-drop"
+            : shoulderDropNorm >= 0.22
+              ? "crouch:low-hip-drop"
+              : "crouch:low-drop";
+        context.onDiagnostic?.({
+          timestamp: ts,
+          action: this.action,
+          decision: "rejected",
+          rejectionReason: reason,
+          scale: Number(obs.scale.toFixed(4)),
+          scaleRatio: Number(scaleRatio.toFixed(4)),
+          hipDropNorm: Number(hipDropNorm.toFixed(4)),
+          shoulderDropNorm: Number(shoulderDropNorm.toFixed(4)),
+        });
       }
       return [];
     }
@@ -167,6 +213,15 @@ export class CrouchDetector implements ActionDetector {
       this.active = false;
       this.sharedRef.activeCrouch = false;
       this.cooldownUntil = ts + cooldownMs;
+      context.onDiagnostic?.({
+        timestamp: ts,
+        action: this.action,
+        decision: "ended",
+        scale: Number(obs.scale.toFixed(4)),
+        scaleRatio: Number(scaleRatio.toFixed(4)),
+        hipDropNorm: Number(hipDropNorm.toFixed(4)),
+        shoulderDropNorm: Number(shoulderDropNorm.toFixed(4)),
+      });
       return [
         context.createEvent({
           action: this.action,
