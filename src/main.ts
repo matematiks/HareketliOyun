@@ -15,6 +15,7 @@ import {
 import { AvatarEngine } from "./avatar/AvatarEngine.ts";
 import { createStandardMotionDetectorFactories } from "./events/index.ts";
 import { EventMonitorStore } from "./events/EventMonitorStore.ts";
+import { GuidedTestRunner } from "./events/GuidedTestRunner.ts";
 import { MovementEventDispatcher } from "./events/MovementEventDispatcher.ts";
 import { MovementEventPipeline } from "./events/MovementEventPipeline.ts";
 import { HumanVisionController } from "./human/HumanVisionController.ts";
@@ -53,6 +54,8 @@ const eventPipeline = new MovementEventPipeline(
   }
 );
 const eventMonitorStore = new EventMonitorStore(50);
+const guidedTestRunner = new GuidedTestRunner();
+let guidedTicker: number | null = null;
 let monitorDirty = true;
 let lastRenderedTrackingStatus: string | null = null;
 let lastCalibrationUiKey: string | null = null;
@@ -60,6 +63,9 @@ let calibrationCountdownTimer: number | null = null;
 
 eventDispatcher.subscribe((evt) => {
   eventMonitorStore.record(evt);
+  if (guidedTestRunner.recordEvent(evt, performance.now())) {
+    renderGuidedTestUi();
+  }
   monitorDirty = true;
 });
 
@@ -121,6 +127,170 @@ const eventTrackingStatus = document.getElementById("event-tracking-status") as 
 const eventActivePills = document.getElementById("event-active-pills") as HTMLElement;
 const eventLogRoot = document.getElementById("event-log-root") as HTMLElement;
 const btnClearEvents = document.getElementById("btn-clear-events") as HTMLButtonElement;
+const guidedStepBadge = document.getElementById("guided-step-badge") as HTMLElement;
+const btnGuidedStart = document.getElementById("btn-guided-start") as HTMLButtonElement;
+const btnGuidedNext = document.getElementById("btn-guided-next") as HTMLButtonElement;
+const btnGuidedCancel = document.getElementById("btn-guided-cancel") as HTMLButtonElement;
+const guidedInstruction = document.getElementById("guided-instruction") as HTMLElement;
+const guidedHint = document.getElementById("guided-hint") as HTMLElement;
+const guidedCounter = document.getElementById("guided-counter") as HTMLElement;
+const guidedFeedback = document.getElementById("guided-feedback") as HTMLElement;
+const guidedReportWrap = document.getElementById("guided-report-wrap") as HTMLElement;
+const guidedReportPre = document.getElementById("guided-report-pre") as HTMLElement;
+const btnGuidedCopy = document.getElementById("btn-guided-copy") as HTMLButtonElement;
+
+function stopGuidedTest(cancelState = true): void {
+  if (guidedTicker !== null) {
+    window.clearInterval(guidedTicker);
+    guidedTicker = null;
+  }
+  if (cancelState) {
+    guidedTestRunner.cancel();
+  }
+  renderGuidedTestUi();
+}
+
+function renderGuidedTestUi(): void {
+  const view = guidedTestRunner.getView(performance.now());
+  const running = guidedTestRunner.isRunning();
+  const completed = view.stage === "completed";
+
+  btnGuidedStart.hidden = running;
+  btnGuidedStart.textContent = completed
+    ? "Testi Yeniden Başlat"
+    : "Rehberli Testi Başlat (1280×720)";
+  btnGuidedNext.hidden = !running;
+  btnGuidedCancel.hidden = !running;
+
+  guidedInstruction.textContent = view.instruction;
+  guidedHint.textContent = view.hint;
+
+  if (view.stage === "idle") {
+    guidedStepBadge.textContent = "Hazır";
+    guidedStepBadge.className = "calib-badge calib-waiting";
+    guidedCounter.hidden = true;
+    guidedFeedback.hidden = true;
+    guidedReportWrap.hidden = true;
+    return;
+  }
+
+  if (completed) {
+    guidedStepBadge.textContent = "Tamamlandı (8/8)";
+    guidedStepBadge.className = "calib-badge calib-ready";
+    guidedCounter.hidden = true;
+    guidedFeedback.hidden = false;
+    guidedFeedback.textContent = view.lastFeedback ?? "Rapor hazır.";
+    guidedFeedback.className = "guided-feedback ok";
+    guidedReportWrap.hidden = false;
+    guidedReportPre.textContent = view.reportMarkdown;
+    return;
+  }
+
+  guidedReportWrap.hidden = true;
+  guidedStepBadge.textContent =
+    view.stepNumber === 0 ? "Hazırlık" : `Adım ${view.stepNumber}/${view.totalSteps}`;
+  guidedStepBadge.className = "calib-badge calib-waiting";
+
+  guidedCounter.hidden = false;
+  if (view.targetCount > 0) {
+    guidedCounter.textContent = `${view.detectedCount}/${view.targetCount} • ${view.remainingSec}s`;
+  } else {
+    guidedCounter.textContent = `${view.remainingSec}s`;
+  }
+
+  if (view.lastFeedback) {
+    guidedFeedback.hidden = false;
+    guidedFeedback.textContent = view.lastFeedback;
+    guidedFeedback.className = `guided-feedback ${view.lastFeedbackKind}`;
+  } else {
+    guidedFeedback.hidden = true;
+  }
+}
+
+btnGuidedStart.addEventListener("click", async () => {
+  if (activeVisionMode !== "human-pose") {
+    setVisionMode.value = "human-pose";
+    setVisionMode.dispatchEvent(new Event("change"));
+  }
+  stopCalibrationCountdown();
+  stopGuidedTest(false);
+
+  // Switch to 1280x720 and start camera automatically if inactive or at another resolution
+  const camStatus = humanVision.getCameraManager().getStatus();
+  if (!camStatus.active || camStatus.width !== 1280 || camStatus.height !== 720) {
+    setRes.value = "1280x720";
+    engine.updateConfig({ cameraResolution: "1280x720" });
+    engine.stopCamera();
+    const started = await humanVision.start(videoEl, "1280x720");
+    if (!started.active) {
+      alert(`Kamera açılamadı: ${started.errorMessage ?? "izin reddedildi"}`);
+      return;
+    }
+  }
+
+  eventMonitorStore.clearAll();
+  monitorDirty = true;
+  const now = performance.now();
+  guidedTestRunner.start(now);
+  eventPipeline.beginManualCalibration(6, "player-1", now);
+  syncCalibrationBadge();
+  renderEventMonitor(humanVision.getMotionState().trackingStatus);
+  renderGuidedTestUi();
+
+  guidedTicker = window.setInterval(() => {
+    const t = performance.now();
+    const snap = eventPipeline.getPostureCalibrationSnapshot("player-1");
+    const res = guidedTestRunner.tick(t, snap.status);
+    if (res.calibrationCountdownTick !== undefined) {
+      eventPipeline.tickManualCalibration(res.calibrationCountdownTick, "player-1");
+      syncCalibrationBadge();
+    } else if (res.calibrationCountdownCompleted) {
+      eventPipeline.completeManualCalibration("player-1");
+      syncCalibrationBadge();
+    }
+    if (res.stageChanged) {
+      syncCalibrationBadge();
+    }
+    renderGuidedTestUi();
+    if (!guidedTestRunner.isRunning() && guidedTicker !== null) {
+      window.clearInterval(guidedTicker);
+      guidedTicker = null;
+    }
+  }, 250);
+});
+
+btnGuidedNext.addEventListener("click", () => {
+  if (guidedTestRunner.getStage() === "calibration") {
+    eventPipeline.completeManualCalibration("player-1");
+    syncCalibrationBadge();
+  }
+  guidedTestRunner.skipStep(performance.now());
+  renderGuidedTestUi();
+  if (!guidedTestRunner.isRunning() && guidedTicker !== null) {
+    window.clearInterval(guidedTicker);
+    guidedTicker = null;
+  }
+});
+
+btnGuidedCancel.addEventListener("click", () => {
+  stopCalibrationCountdown();
+  stopGuidedTest(true);
+});
+
+btnGuidedCopy.addEventListener("click", async () => {
+  const md = guidedTestRunner.buildReportMarkdown();
+  try {
+    await navigator.clipboard.writeText(md);
+    btnGuidedCopy.textContent = "Kopyalandı ✓";
+    window.setTimeout(() => {
+      btnGuidedCopy.textContent = "Raporu Kopyala";
+    }, 1500);
+  } catch {
+    btnGuidedCopy.textContent = "Seçip Kopyalayın (Ctrl/Cmd+C)";
+  }
+});
+
+renderGuidedTestUi();
 
 function renderEventMonitor(trackingStatus: string): void {
   if (!monitorDirty && trackingStatus === lastRenderedTrackingStatus) {
@@ -162,6 +332,9 @@ function renderEventMonitor(trackingStatus: string): void {
 }
 
 function showRuntimeLoopError(message: string | null): void {
+  if (message) {
+    guidedTestRunner.updateTelemetry({ loopError: message });
+  }
   if (!message) {
     loopErrorText.textContent = "";
     loopErrorText.hidden = true;
@@ -207,6 +380,9 @@ function stopCalibrationCountdown(): void {
 
 function resetEventsAndMonitor(statusLabel = "IDLE"): void {
   stopCalibrationCountdown();
+  if (guidedTestRunner.isRunning()) {
+    stopGuidedTest(true);
+  }
   eventPipeline.reset();
   eventMonitorStore.clearActive();
   monitorDirty = true;
@@ -266,7 +442,11 @@ engine.subscribeCameraStatus((status) => {
 humanVision.getCameraManager().subscribeStatus((status) => {
   if (activeVisionMode === "human-pose") {
     cameraStatusText.textContent = formatCameraStatus(status);
-    if (!status.active) {
+    if (status.active) {
+      guidedTestRunner.updateTelemetry({
+        resolution: `${status.width}×${status.height}`,
+      });
+    } else {
       avatarEngine.reset();
       resetEventsAndMonitor(
         status.connectionState === "disconnected" ? "DISCONNECTED" : "IDLE"
@@ -281,6 +461,11 @@ humanVision.subscribe((tele, _frame, motion, quality) => {
     qualityTelemetryText.textContent = "Pipeline (capture→render-submit): —";
     return;
   }
+  guidedTestRunner.updateTelemetry({
+    fps: tele.fps,
+    pipelineP95Ms: quality.p95PipelineLatencyMs,
+    loopError: humanVision.getLastLoopError(),
+  });
   const modelText = tele.modelReady ? tele.backend : "loading PoseLandmarker...";
   const lostText = tele.lostDurationMs !== null ? ` • Lost: ${tele.lostDurationMs}ms` : "";
   const centerText = motion.bodyCenter

@@ -110,6 +110,30 @@
 
       <section class="panel telemetry-panel">
         <div id="event-monitor-panel">
+          <div id="guided-test-card" class="guided-card">
+            <div class="guided-header">
+              <div style="display:flex; align-items:center; gap:8px;">
+                <h2 style="margin:0;">Rehberli Ön Test</h2>
+                <span id="guided-step-badge" class="calib-badge calib-waiting">Hazır</span>
+              </div>
+              <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                <button id="btn-guided-start" class="btn primary">Rehberli Testi Başlat (1280×720)</button>
+                <button id="btn-guided-next" class="btn" hidden>Sonraki Adım</button>
+                <button id="btn-guided-cancel" class="btn warn" hidden>İptal</button>
+              </div>
+            </div>
+            <p id="guided-instruction" class="guided-instruction">Tek tıkla başlatın: ekran size ne yapacağınızı adım adım söyleyecek</p>
+            <div id="guided-metrics-row" class="guided-metrics-row">
+              <span id="guided-hint" class="subtitle">Kamera kapalıysa otomatik 1280×720 ile açılır</span>
+              <span id="guided-counter" class="guided-counter mono" hidden>0/5</span>
+            </div>
+            <p id="guided-feedback" class="guided-feedback" hidden></p>
+            <div id="guided-report-wrap" class="guided-report-wrap" hidden>
+              <pre id="guided-report-pre" class="guided-report-pre mono"></pre>
+              <button id="btn-guided-copy" class="btn primary">Raporu Kopyala</button>
+            </div>
+          </div>
+
           <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
             <h2 style="margin:0;">Motion Event Monitor (Last 50)</h2>
             <button id="btn-clear-events" class="btn">Clear Log</button>
