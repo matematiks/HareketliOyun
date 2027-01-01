@@ -357,4 +357,32 @@ describe("MoveDetector: MOVE_LEFT & MOVE_RIGHT (Aşama 3 - TDD)", () => {
 
     expect(rEvents.some((e) => e.phase === "started")).toBe(true);
   });
+
+  it("captures brisk side step crossing dx threshold around ~0.25 iso units/s (real-camera 80s step curve)", () => {
+    const { left, right } = createMoveDetectorPair();
+    const ctx = createContext();
+
+    const seq = makeRawMotionSequence([
+      { ts: 1000, x: 0.5 },
+      { ts: 1033, x: 0.5 },
+      { ts: 1066, x: 0.5 },
+      { ts: 1100, x: 0.5 },
+      // Step left reaching dx=0.58*scale right as velocity eases to ~0.25 iso/s (0.19 width/s)
+      { ts: 1134, x: 0.44 },
+      { ts: 1168, x: 0.42 },
+      { ts: 1202, x: 0.40 },
+      { ts: 1236, x: 0.39 }, // dx ~ 0.44 (0.587*k), vx ~ 0.22-0.25 iso/s >= 0.17*k
+      { ts: 1270, x: 0.38 },
+      { ts: 1304, x: 0.37 },
+      { ts: 1338, x: 0.365 },
+    ]);
+
+    const lEvents = [];
+    for (const s of seq) {
+      lEvents.push(...left.process(s, ctx));
+      right.process(s, ctx);
+    }
+
+    expect(lEvents.some((e) => e.phase === "started")).toBe(true);
+  });
 });

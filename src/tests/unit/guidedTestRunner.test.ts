@@ -131,7 +131,7 @@ describe("GuidedTestRunner (On-Screen Real-Camera Coach)", () => {
     runner.skipStep(1100);
     expect(runner.getStage()).toBe("HAND_RAISE");
 
-    // Record only 2 reps, then hit timeout (> 26.2s)
+    // Record only 2 reps, then hit timeout (> 41.2s)
     runner.recordEvent(
       factory.create("player-1", {
         action: "HAND_RAISE",
@@ -151,10 +151,10 @@ describe("GuidedTestRunner (On-Screen Real-Camera Coach)", () => {
       4000
     );
 
-    const res = runner.tick(28000, "calibrated");
+    const res = runner.tick(43000, "calibrated");
     expect(res.stageChanged).toBe(true);
     expect(runner.getStage()).toBe("REACH_LEFT");
-    expect(runner.getView(28000).results[0]!.detected).toBe(2);
+    expect(runner.getView(43000).results[0]!.detected).toBe(2);
   });
 
   it("reports expected return-to-center opposite MOVE separately from genuine false events", () => {
