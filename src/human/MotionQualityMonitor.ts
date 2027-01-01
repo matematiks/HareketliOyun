@@ -2,11 +2,16 @@ import type { ContinuousMotionState } from "./MotionOutputAPI.ts";
 import type { PoseLandmarkName } from "./PoseTypes.ts";
 
 export interface QualityTimingInput {
-  /** Time from frame capture/tick start to avatar render submit (ms) */
+  /** Time from frame capture/callback timestamp to avatar/skeleton render submit (ms) */
   pipelineLatencyMs: number;
+  /** Delay between frame callback timestamp and processing start (ms) */
+  queueDelayMs?: number;
   poseProcessingMs: number;
   avatarProcessingMs: number;
   droppedFrames: number;
+  cameraProducedFrames?: number;
+  processedFrames?: number;
+  cameraSkippedFrames?: number;
 }
 
 export interface MotionQualitySummary {
@@ -14,6 +19,9 @@ export interface MotionQualitySummary {
   pipelineLatencyMs: number;
   p50PipelineLatencyMs: number;
   p95PipelineLatencyMs: number;
+  queueDelayMs: number;
+  p50QueueDelayMs: number;
+  p95QueueDelayMs: number;
   poseProcessingMs: number;
   p50PoseMs: number;
   p95PoseMs: number;
@@ -37,6 +45,9 @@ export interface MotionQualitySummary {
   /** Alias preserved for compatibility */
   lastReacquisitionMs: number | null;
   droppedFrames: number;
+  cameraProducedFrames: number;
+  processedFrames: number;
+  cameraSkippedFrames: number;
 }
 
 const CORE_JITTER_JOINTS: readonly PoseLandmarkName[] = [
@@ -75,6 +86,7 @@ function pushBounded(arr: number[], value: number, maxSamples: number): void {
 export class MotionQualityMonitor {
   private readonly maxSamples: number;
   private pipelineLatencies: number[] = [];
+  private queueDelays: number[] = [];
   private poseDurations: number[] = [];
   private motionDurations: number[] = [];
   private avatarDurations: number[] = [];
@@ -90,11 +102,15 @@ export class MotionQualityMonitor {
   private reacquireLockMs: number | null = null;
 
   private lastPipelineMs = 0;
+  private lastQueueDelayMs = 0;
   private lastPoseMs = 0;
   private lastMotionMs = 0;
   private lastAvatarMs = 0;
   private lastJitterMilli = 0;
   private droppedFrames = 0;
+  private cameraProducedFrames = 0;
+  private processedFrames = 0;
+  private cameraSkippedFrames = 0;
   private lastTimestamp = 0;
 
   constructor(maxSamples = 180) {
@@ -103,6 +119,7 @@ export class MotionQualityMonitor {
 
   public reset(): void {
     this.pipelineLatencies = [];
+    this.queueDelays = [];
     this.poseDurations = [];
     this.motionDurations = [];
     this.avatarDurations = [];
@@ -115,11 +132,15 @@ export class MotionQualityMonitor {
     this.totalLostDurationMs = null;
     this.reacquireLockMs = null;
     this.lastPipelineMs = 0;
+    this.lastQueueDelayMs = 0;
     this.lastPoseMs = 0;
     this.lastMotionMs = 0;
     this.lastAvatarMs = 0;
     this.lastJitterMilli = 0;
     this.droppedFrames = 0;
+    this.cameraProducedFrames = 0;
+    this.processedFrames = 0;
+    this.cameraSkippedFrames = 0;
     this.lastTimestamp = 0;
   }
 
@@ -129,12 +150,17 @@ export class MotionQualityMonitor {
   ): void {
     this.lastTimestamp = state.timestamp;
     this.lastPipelineMs = Number(timing.pipelineLatencyMs.toFixed(2));
+    this.lastQueueDelayMs = Number((timing.queueDelayMs ?? 0).toFixed(2));
     this.lastPoseMs = Number(timing.poseProcessingMs.toFixed(2));
     this.lastMotionMs = Number(state.processingTimeMs.toFixed(2));
     this.lastAvatarMs = Number(timing.avatarProcessingMs.toFixed(2));
     this.droppedFrames = timing.droppedFrames;
+    this.cameraProducedFrames = timing.cameraProducedFrames ?? this.cameraProducedFrames + 1;
+    this.processedFrames = timing.processedFrames ?? this.processedFrames + 1;
+    this.cameraSkippedFrames = timing.cameraSkippedFrames ?? this.cameraSkippedFrames;
 
     pushBounded(this.pipelineLatencies, this.lastPipelineMs, this.maxSamples);
+    pushBounded(this.queueDelays, this.lastQueueDelayMs, this.maxSamples);
     pushBounded(this.poseDurations, this.lastPoseMs, this.maxSamples);
     pushBounded(this.motionDurations, this.lastMotionMs, this.maxSamples);
     pushBounded(this.avatarDurations, this.lastAvatarMs, this.maxSamples);
@@ -221,6 +247,7 @@ export class MotionQualityMonitor {
 
   public getSummary(): MotionQualitySummary {
     const sortedPipeline = [...this.pipelineLatencies].sort((a, b) => a - b);
+    const sortedQueue = [...this.queueDelays].sort((a, b) => a - b);
     const sortedPose = [...this.poseDurations].sort((a, b) => a - b);
     const sortedMotion = [...this.motionDurations].sort((a, b) => a - b);
     const sortedAvatar = [...this.avatarDurations].sort((a, b) => a - b);
@@ -237,6 +264,9 @@ export class MotionQualityMonitor {
       pipelineLatencyMs: this.lastPipelineMs,
       p50PipelineLatencyMs: percentile(sortedPipeline, 0.5),
       p95PipelineLatencyMs: percentile(sortedPipeline, 0.95),
+      queueDelayMs: this.lastQueueDelayMs,
+      p50QueueDelayMs: percentile(sortedQueue, 0.5),
+      p95QueueDelayMs: percentile(sortedQueue, 0.95),
       poseProcessingMs: this.lastPoseMs,
       p50PoseMs: percentile(sortedPose, 0.5),
       p95PoseMs: percentile(sortedPose, 0.95),
@@ -254,6 +284,9 @@ export class MotionQualityMonitor {
       reacquireLockMs: this.reacquireLockMs,
       lastReacquisitionMs: this.totalLostDurationMs,
       droppedFrames: this.droppedFrames,
+      cameraProducedFrames: this.cameraProducedFrames,
+      processedFrames: this.processedFrames,
+      cameraSkippedFrames: this.cameraSkippedFrames,
     };
   }
 }

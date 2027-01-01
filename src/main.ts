@@ -191,7 +191,7 @@ humanVision.subscribe((tele, _frame, motion, quality) => {
       : quality.totalLostDurationMs !== null
         ? `LostTotal: ${quality.totalLostDurationMs}ms | ReacqLock: ${quality.reacquireLockMs ?? "—"}ms`
         : "LostTotal: — | ReacqLock: —";
-  qualityTelemetryText.textContent = `Pipeline (capture→render-submit): ${quality.pipelineLatencyMs.toFixed(1)}ms (P50: ${quality.p50PipelineLatencyMs.toFixed(1)}ms, P95: ${quality.p95PipelineLatencyMs.toFixed(1)}ms) • Pose: ${quality.poseProcessingMs.toFixed(1)}ms (P50: ${quality.p50PoseMs.toFixed(1)}, P95: ${quality.p95PoseMs.toFixed(1)}) • Motion: ${quality.motionProcessingMs.toFixed(2)}ms • Avatar: ${quality.avatarProcessingMs.toFixed(2)}ms • Stat 2nd-Diff: ${quality.stationaryJitterMilli.toFixed(2)}‰ (P95: ${quality.p95JitterMilli.toFixed(2)}‰) • ${lostInfo} • Drop: ${quality.droppedFrames}`;
+  qualityTelemetryText.textContent = `Pipeline (capture→render-submit): ${quality.pipelineLatencyMs.toFixed(1)}ms (P50: ${quality.p50PipelineLatencyMs.toFixed(1)}ms, P95: ${quality.p95PipelineLatencyMs.toFixed(1)}ms) • Queue: ${quality.queueDelayMs.toFixed(1)}ms • Pose: ${quality.poseProcessingMs.toFixed(1)}ms (P50: ${quality.p50PoseMs.toFixed(1)}, P95: ${quality.p95PoseMs.toFixed(1)}) • Motion: ${quality.motionProcessingMs.toFixed(2)}ms • Avatar: ${quality.avatarProcessingMs.toFixed(2)}ms • Stat 2nd-Diff: ${quality.stationaryJitterMilli.toFixed(2)}‰ (P95: ${quality.p95JitterMilli.toFixed(2)}‰) • ${lostInfo} • Cam/Proc/Skip: ${quality.cameraProducedFrames}/${quality.processedFrames}/${quality.cameraSkippedFrames} (InFlightDrop: ${tele.droppedFrames})`;
 
   if (benchmarkRecorder.isRunning()) {
     const now = performance.now();

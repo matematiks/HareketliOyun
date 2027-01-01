@@ -11,9 +11,16 @@ import {
 import { PoseSkeletonRenderer } from "./PoseSkeletonRenderer.ts";
 import type { PoseFrame, PoseTelemetry } from "./PoseTypes.ts";
 
+export interface VideoFrameCallbackMetadata {
+  mediaTime: number;
+  presentedFrames?: number;
+  presentationTime?: number;
+  expectedDisplayTime?: number;
+}
+
 type VideoFrameCallbackVideo = HTMLVideoElement & {
   requestVideoFrameCallback?: (
-    callback: (now: DOMHighResTimeStamp, metadata: { mediaTime: number }) => void
+    callback: (now: DOMHighResTimeStamp, metadata: VideoFrameCallbackMetadata) => void
   ) => number;
   cancelVideoFrameCallback?: (handle: number) => void;
 };
@@ -45,6 +52,10 @@ export class HumanVisionController {
   private disposed = false;
   private latestFrame: PoseFrame | null = null;
   private listeners = new Set<HumanTelemetryListener>();
+  private lastPresentedFrames: number | null = null;
+  private cameraProducedFrames = 0;
+  private processedFrames = 0;
+  private cameraSkippedFrames = 0;
 
   constructor(
     canvas: HTMLCanvasElement,
@@ -133,6 +144,7 @@ export class HumanVisionController {
       this.poseProvider.resetState();
       this.motionEngine.reset();
       this.qualityMonitor.reset();
+      this.resetFrameCounters();
       this.latestFrame = null;
       this.startLoop(videoEl);
     }
@@ -147,6 +159,7 @@ export class HumanVisionController {
     this.poseProvider.resetState();
     this.motionEngine.reset();
     this.qualityMonitor.reset();
+    this.resetFrameCounters();
     this.latestFrame = null;
     this.renderCurrent();
     this.emit();
@@ -165,6 +178,74 @@ export class HumanVisionController {
     this.listeners.clear();
   }
 
+  /**
+   * Processes one video tick (exposed for deterministic unit tests and live rVFC/rAF loop).
+   * Tracks camera-produced vs processed vs skipped frames using presentedFrames metadata when available.
+   */
+  public handleVideoTick(
+    video: HTMLVideoElement,
+    callbackNowMs: number,
+    metadata?: VideoFrameCallbackMetadata
+  ): void {
+    if (metadata && typeof metadata.presentedFrames === "number") {
+      if (this.lastPresentedFrames === null) {
+        this.cameraProducedFrames += 1;
+      } else if (metadata.presentedFrames > this.lastPresentedFrames) {
+        const delta = metadata.presentedFrames - this.lastPresentedFrames;
+        this.cameraProducedFrames += delta;
+        if (delta > 1) {
+          this.cameraSkippedFrames += delta - 1;
+        }
+      }
+      this.lastPresentedFrames = metadata.presentedFrames;
+    } else {
+      this.cameraProducedFrames += 1;
+    }
+
+    const tickStartMs = performance.now();
+    const captureRefMs =
+      metadata &&
+      typeof metadata.presentationTime === "number" &&
+      metadata.presentationTime > 0 &&
+      metadata.presentationTime <= tickStartMs
+        ? metadata.presentationTime
+        : callbackNowMs <= tickStartMs
+          ? callbackNowMs
+          : tickStartMs;
+    const queueDelayMs = Math.max(0, tickStartMs - captureRefMs);
+
+    const frame = this.poseProvider.processVideoFrame(video, tickStartMs);
+    if (frame) {
+      this.processedFrames += 1;
+      this.latestFrame = frame;
+      const motionState = this.motionEngine.processPoseFrame(frame);
+      this.renderCurrent();
+      const renderEndMs = performance.now();
+      const pipelineLatencyMs = Math.max(0, renderEndMs - captureRefMs);
+      this.qualityMonitor.recordSample(motionState, {
+        pipelineLatencyMs,
+        queueDelayMs,
+        poseProcessingMs: frame.processingTimeMs,
+        avatarProcessingMs: this.avatarRenderTimeGetter(),
+        droppedFrames:
+          this.cameraSkippedFrames + this.poseProvider.getTelemetry().droppedFrames,
+        cameraProducedFrames: this.cameraProducedFrames,
+        processedFrames: this.processedFrames,
+        cameraSkippedFrames: this.cameraSkippedFrames,
+      });
+    } else {
+      this.renderCurrent();
+    }
+    this.emit();
+  }
+
+  private resetFrameCounters(): void {
+    this.lastPresentedFrames = null;
+    this.cameraProducedFrames = 0;
+    this.processedFrames = 0;
+    this.cameraSkippedFrames = 0;
+  }
+
   private startLoop(video: HTMLVideoElement): void {
     this.stopLoop();
     this.running = true;
@@ -173,37 +254,18 @@ export class HumanVisionController {
     this.activeVideo = video;
     const vfcVideo = video as VideoFrameCallbackVideo;
 
-    const processTick = (ts: number) => {
-      if (!this.running || myGen !== this.loopGeneration) return;
-      const tickStartMs = performance.now();
-      const frame = this.poseProvider.processVideoFrame(video, ts);
-      if (frame) {
-        this.latestFrame = frame;
-        const motionState = this.motionEngine.processPoseFrame(frame);
-        this.renderCurrent();
-        const pipelineLatencyMs = performance.now() - tickStartMs;
-        this.qualityMonitor.recordSample(motionState, {
-          pipelineLatencyMs,
-          poseProcessingMs: frame.processingTimeMs,
-          avatarProcessingMs: this.avatarRenderTimeGetter(),
-          droppedFrames: this.poseProvider.getTelemetry().droppedFrames,
-        });
-      } else {
-        this.renderCurrent();
-      }
-      this.emit();
-    };
-
     if (typeof vfcVideo.requestVideoFrameCallback === "function") {
-      const tickVfc = (now: DOMHighResTimeStamp) => {
-        processTick(now);
+      const tickVfc = (now: DOMHighResTimeStamp, metadata: VideoFrameCallbackMetadata) => {
+        if (!this.running || myGen !== this.loopGeneration) return;
+        this.handleVideoTick(video, now, metadata);
         if (!this.running || myGen !== this.loopGeneration) return;
         this.vfcHandle = vfcVideo.requestVideoFrameCallback!(tickVfc);
       };
       this.vfcHandle = vfcVideo.requestVideoFrameCallback(tickVfc);
     } else {
       const tickRaf = (now: DOMHighResTimeStamp) => {
-        processTick(now);
+        if (!this.running || myGen !== this.loopGeneration) return;
+        this.handleVideoTick(video, now);
         if (!this.running || myGen !== this.loopGeneration) return;
         this.rafHandle = requestAnimationFrame(tickRaf);
       };
