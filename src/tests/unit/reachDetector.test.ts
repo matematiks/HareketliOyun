@@ -95,22 +95,25 @@ describe("ReachDetector: REACH_LEFT & REACH_RIGHT (Aşama 2 - TDD)", () => {
       const reachRight = createReachRightDetector();
       const ctx = createContext();
 
-      // Extend arm toward screen-left (x = 0.20, elbow at 0.30, shoulder at 0.40)
+      // Extend arm toward screen-left (x = 0.20, elbow at 0.30, shoulder at 0.40).
+      // Threshold note: REACH_CONFIRM_MS was raised from shared 80ms to 300ms to suppress
+      // fast upward HAND_RAISE sweeps; frame timings span >= 300ms accordingly.
       const leftReachPose = mirrored
         ? { leftElbow: { x: 0.3, y: 0.4 }, leftWrist: { x: 0.2, y: 0.4 } }
         : { rightElbow: { x: 0.3, y: 0.4 }, rightWrist: { x: 0.2, y: 0.4 } };
 
       expect(reachLeft.process(makeReachState(1000, { mirrored, ...leftReachPose }), ctx)).toEqual([]);
-      const leftStart = reachLeft.process(makeReachState(1090, { mirrored, ...leftReachPose }), ctx);
+      expect(reachLeft.process(makeReachState(1090, { mirrored, ...leftReachPose }), ctx)).toEqual([]);
+      const leftStart = reachLeft.process(makeReachState(1300, { mirrored, ...leftReachPose }), ctx);
       expect(leftStart).toHaveLength(1);
       expect(leftStart[0]!.action).toBe("REACH_LEFT");
       expect(leftStart[0]!.phase).toBe("started");
 
       // REACH_RIGHT must NOT trigger during screen-left reach
-      expect(reachRight.process(makeReachState(1090, { mirrored, ...leftReachPose }), ctx)).toEqual([]);
+      expect(reachRight.process(makeReachState(1300, { mirrored, ...leftReachPose }), ctx)).toEqual([]);
 
       // Retract arm -> REACH_LEFT ends
-      const leftEnd = reachLeft.process(makeReachState(1140, { mirrored }), ctx);
+      const leftEnd = reachLeft.process(makeReachState(1350, { mirrored }), ctx);
       expect(leftEnd).toHaveLength(1);
       expect(leftEnd[0]!.phase).toBe("ended");
 
@@ -119,8 +122,9 @@ describe("ReachDetector: REACH_LEFT & REACH_RIGHT (Aşama 2 - TDD)", () => {
         ? { rightElbow: { x: 0.7, y: 0.4 }, rightWrist: { x: 0.8, y: 0.4 } }
         : { leftElbow: { x: 0.7, y: 0.4 }, leftWrist: { x: 0.8, y: 0.4 } };
 
-      expect(reachRight.process(makeReachState(1200, { mirrored, ...rightReachPose }), ctx)).toEqual([]);
-      const rightStart = reachRight.process(makeReachState(1290, { mirrored, ...rightReachPose }), ctx);
+      expect(reachRight.process(makeReachState(1400, { mirrored, ...rightReachPose }), ctx)).toEqual([]);
+      expect(reachRight.process(makeReachState(1550, { mirrored, ...rightReachPose }), ctx)).toEqual([]);
+      const rightStart = reachRight.process(makeReachState(1700, { mirrored, ...rightReachPose }), ctx);
       expect(rightStart).toHaveLength(1);
       expect(rightStart[0]!.action).toBe("REACH_RIGHT");
       expect(rightStart[0]!.phase).toBe("started");
@@ -147,23 +151,24 @@ describe("ReachDetector: REACH_LEFT & REACH_RIGHT (Aşama 2 - TDD)", () => {
 
     const fullReach = {
       rightElbow: { x: 0.7, y: 0.4 },
-      rightWrist: { x: 0.8, y: 0.4 }, // dx from bodyCenter(0.5) = 0.30 >= 0.78*0.25 (0.195)
+      rightWrist: { x: 0.8, y: 0.4 }, // dx from bodyCenter(0.5) = 0.30 >= 0.80*k*scale
     };
     reachRight.process(makeReachState(1000, fullReach), ctx);
-    const s = reachRight.process(makeReachState(1090, fullReach), ctx);
+    reachRight.process(makeReachState(1150, fullReach), ctx);
+    const s = reachRight.process(makeReachState(1300, fullReach), ctx);
     expect(s[0]!.phase).toBe("started");
 
-    // Slightly pull back into hysteresis band (x = 0.70, strictly inside [0.6625, 0.7375]) -> stays ongoing
+    // Slightly pull back into hysteresis band (x = 0.70, strictly inside hold geometry) -> stays ongoing
     const bandReach = {
       rightElbow: { x: 0.65, y: 0.4 },
       rightWrist: { x: 0.7, y: 0.4 },
     };
-    const mid = reachRight.process(makeReachState(1130, bandReach), ctx);
+    const mid = reachRight.process(makeReachState(1340, bandReach), ctx);
     expect(mid).toHaveLength(1);
     expect(mid[0]!.phase).toBe("ongoing");
 
-    // Pull back past exit threshold (dx = 0.10 <= 0.13) -> ends cleanly
-    const end = reachRight.process(makeReachState(1170), ctx);
+    // Pull back past exit threshold -> ends cleanly
+    const end = reachRight.process(makeReachState(1380), ctx);
     expect(end).toHaveLength(1);
     expect(end[0]!.phase).toBe("ended");
     expect(end[0]!.endReason).toBe("completed");
@@ -181,29 +186,32 @@ describe("ReachDetector: REACH_LEFT & REACH_RIGHT (Aşama 2 - TDD)", () => {
       leftWrist: { x: 0.25, y: 0.4 },
     };
 
-    // Note: evaluate right first or run both in order -> left must NOT trigger false started when right is active & dominant
+    // Hold dominant right reach for 300ms confirm window
     right.process(makeReachState(1000, rightDominant), ctx);
     left.process(makeReachState(1000, rightDominant), ctx);
-    const rStart = right.process(makeReachState(1090, rightDominant), ctx);
-    const lSuppressed = left.process(makeReachState(1090, rightDominant), ctx);
+    right.process(makeReachState(1150, rightDominant), ctx);
+    left.process(makeReachState(1150, rightDominant), ctx);
+    const rStart = right.process(makeReachState(1300, rightDominant), ctx);
+    const lSuppressed = left.process(makeReachState(1300, rightDominant), ctx);
     expect(rStart).toHaveLength(1);
     expect(rStart[0]!.action).toBe("REACH_RIGHT");
     expect(lSuppressed).toEqual([]);
 
-    // Retract right arm -> ends at 1140, short 220ms counter-arm suppression blocks immediate rebound at 1200..1290
-    right.process(makeReachState(1140), ctx);
-    left.process(makeReachState(1140), ctx);
+    // Retract right arm -> ends at 1350, short 220ms counter-arm suppression blocks rebound inside [1350, 1570)
+    right.process(makeReachState(1350), ctx);
+    left.process(makeReachState(1350), ctx);
     const reboundPose = {
       leftElbow: { x: 0.32, y: 0.4 },
       leftWrist: { x: 0.22, y: 0.4 },
     };
-    left.process(makeReachState(1200, reboundPose), ctx);
-    const lDuringGrace = left.process(makeReachState(1290, reboundPose), ctx);
+    left.process(makeReachState(1400, reboundPose), ctx);
+    const lDuringGrace = left.process(makeReachState(1540, reboundPose), ctx);
     expect(lDuringGrace).toEqual([]);
 
-    // Past 220ms brief suppression (> 1360), deliberate REACH_LEFT works normally!
-    left.process(makeReachState(1400, reboundPose), ctx);
-    const lLater = left.process(makeReachState(1490, reboundPose), ctx);
+    // Past 220ms brief suppression (> 1570), deliberate 300ms REACH_LEFT works normally!
+    left.process(makeReachState(1600, reboundPose), ctx);
+    left.process(makeReachState(1750, reboundPose), ctx);
+    const lLater = left.process(makeReachState(1900, reboundPose), ctx);
     expect(lLater).toHaveLength(1);
     expect(lLater[0]!.action).toBe("REACH_LEFT");
     expect(lLater[0]!.phase).toBe("started");
@@ -218,10 +226,12 @@ describe("ReachDetector: REACH_LEFT & REACH_RIGHT (Aşama 2 - TDD)", () => {
       rightElbow: { x: 0.67, y: 0.36 },
       rightWrist: { x: 0.74, y: 0.32 },
     };
+    // Upward diagonal sweep held >= 300ms is still rejected by horizontal-plane constraint
     right.process(makeReachState(1000, overheadSweep), ctx);
-    expect(right.process(makeReachState(1090, overheadSweep), ctx)).toEqual([]);
+    right.process(makeReachState(1150, overheadSweep), ctx);
+    expect(right.process(makeReachState(1300, overheadSweep), ctx)).toEqual([]);
 
-    // Real horizontal left reach with slight torso lean toward target (dxCenter ~ 1.15 * scale, dxShoulder ~ 0.88 * scale)
+    // Real horizontal left reach with slight torso lean toward target (dxCenter ~ 1.15 * scale, dxShoulder ~ 0.88 * scale) held 300ms
     const leanLeftEngine = new MotionEngine({ profile: "raw" });
     const makeLeanLeftState = (ts: number) =>
       leanLeftEngine.processPoseFrame({
@@ -261,8 +271,9 @@ describe("ReachDetector: REACH_LEFT & REACH_RIGHT (Aşama 2 - TDD)", () => {
           return lm;
         }),
       });
-    left.process(makeLeanLeftState(1200), ctx);
-    const started = left.process(makeLeanLeftState(1290), ctx);
+    left.process(makeLeanLeftState(1400), ctx);
+    left.process(makeLeanLeftState(1550), ctx);
+    const started = left.process(makeLeanLeftState(1700), ctx);
     expect(started).toHaveLength(1);
     expect(started[0]!.action).toBe("REACH_LEFT");
     expect(started[0]!.phase).toBe("started");

@@ -135,7 +135,15 @@ describe("Aşama 2 Integration: Hand Events Pipeline & Dispatcher", () => {
     const dispatched: MotionEvent[] = [];
     dispatcher.subscribe((e) => dispatched.push(e));
 
-    // Player 1: left hand raised AND right arm reaching screen-right on the EXACT same frames
+    // Player 1: starts REACH_RIGHT at t=1000 (300ms confirm) and raises left hand at t=1220 (80ms confirm)
+    // so both HAND_RAISE and REACH_RIGHT start on the exact same frame at t=1300!
+    const p1ReachOnly = (ts: number) =>
+      motionP1.processPoseFrame(
+        buildHandPoseInput(ts, {
+          rightElbow: { x: 0.72, y: 0.4 },
+          rightWrist: { x: 0.84, y: 0.4 },
+        })
+      );
     const p1Combo = (ts: number) =>
       motionP1.processPoseFrame(
         buildHandPoseInput(ts, {
@@ -149,11 +157,15 @@ describe("Aşama 2 Integration: Hand Events Pipeline & Dispatcher", () => {
     const p2Neutral = (ts: number) =>
       motionP2.processPoseFrame(buildHandPoseInput(ts));
 
-    pipeline.process(p1Combo(1000));
+    pipeline.process(p1ReachOnly(1000));
     pipeline.process(p2Neutral(1000));
+    pipeline.process(p1ReachOnly(1150));
+    pipeline.process(p2Neutral(1150));
+    pipeline.process(p1Combo(1220));
+    pipeline.process(p2Neutral(1220));
 
-    const p1Start = pipeline.process(p1Combo(1090));
-    const p2Idle = pipeline.process(p2Neutral(1090));
+    const p1Start = pipeline.process(p1Combo(1300));
+    const p2Idle = pipeline.process(p2Neutral(1300));
 
     expect(p2Idle).toEqual([]);
     expect(p1Start.map((e) => e.action)).toEqual(["HAND_RAISE", "REACH_RIGHT"]);
@@ -162,10 +174,10 @@ describe("Aşama 2 Integration: Hand Events Pipeline & Dispatcher", () => {
     );
 
     // Ongoing frame preserves monotonic order
-    pipeline.process(p1Combo(1130));
+    pipeline.process(p1Combo(1340));
     // End both simultaneously
     const p1End = pipeline.process(
-      motionP1.processPoseFrame(buildHandPoseInput(1180))
+      motionP1.processPoseFrame(buildHandPoseInput(1390))
     );
     expect(p1End.map((e) => e.action)).toEqual(["HAND_RAISE", "REACH_RIGHT"]);
     expect(p1End.every((e) => e.phase === "ended" && e.endReason === "completed")).toBe(
@@ -195,8 +207,10 @@ describe("Aşama 2 Integration: Hand Events Pipeline & Dispatcher", () => {
         })
       );
 
+    // Hold both lateral reaches for 300ms (REACH_CONFIRM_MS) with <= 150ms spacing (< 250ms maxFrameGapMs)
     pipeline.process(twoReach(1000));
-    const started = pipeline.process(twoReach(1090));
+    pipeline.process(twoReach(1150));
+    const started = pipeline.process(twoReach(1300));
     expect(started.map((e) => e.action)).toEqual(["REACH_LEFT", "REACH_RIGHT"]);
     expect(started.every((e) => e.phase === "started")).toBe(true);
   });

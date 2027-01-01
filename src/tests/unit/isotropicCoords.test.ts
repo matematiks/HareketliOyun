@@ -125,10 +125,12 @@ describe("Isotropic Coordinate Transform & 4:3 Behavior Preservation (Step 2)", 
   });
 
   it("produces identical REACH_RIGHT transitions for the same physical arm extension across 4:3 and 16:9", () => {
+    // Hold reach across 300ms (REACH_CONFIRM_MS) before retracting so physical invariance is tested under calibrated timing
     const reachSeq = [
       { ts: 1000, physXOffset: 0, reachRightPhys: 1.32 },
-      { ts: 1090, physXOffset: 0, reachRightPhys: 1.32 },
-      { ts: 1140, physXOffset: 0 },
+      { ts: 1150, physXOffset: 0, reachRightPhys: 1.32 },
+      { ts: 1300, physXOffset: 0, reachRightPhys: 1.32 },
+      { ts: 1350, physXOffset: 0 },
     ];
 
     const run = (ar: number) => {

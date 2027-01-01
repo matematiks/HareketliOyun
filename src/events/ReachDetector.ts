@@ -26,6 +26,7 @@ interface ReachCandidate {
 
 const OPPOSITE_ARM_SUPPRESS_MS = 220;
 const DOMINANCE_MARGIN = 0.25;
+const REACH_CONFIRM_MS = 300;
 
 /**
  * Coordinates REACH_LEFT and REACH_RIGHT per player so a stronger single-arm reach
@@ -205,7 +206,7 @@ export class LateralReachDetector implements ActionDetector {
     context: ActionDetectorContext
   ): MotionEvent[] {
     const ts = state.timestamp;
-    const { minJointConfidence, minConfirmMs, occlusionGraceMs, cooldownMs } =
+    const { minJointConfidence, occlusionGraceMs, cooldownMs } =
       context.thresholds;
     const scale = resolveIsotropicBodyScale(state);
     const aspectRatio = resolveAspectRatio(state);
@@ -307,7 +308,7 @@ export class LateralReachDetector implements ActionDetector {
       if (this.confirmStartedAt === null) {
         this.confirmStartedAt = ts;
       }
-      if (ts - this.confirmStartedAt >= minConfirmMs) {
+      if (ts - this.confirmStartedAt >= REACH_CONFIRM_MS) {
         this.active = true;
         this.activeSide = winner.side;
         this.confirmStartedAt = null;
@@ -469,7 +470,7 @@ export class LateralReachDetector implements ActionDetector {
       dxElbowFromShoulder >= 0.1 * k * scale &&
       dxWristFromElbow >= 0.1 * k * scale &&
       dxCenter >= 0.8 * k * scale &&
-      dxShoulder >= 0.55 * k * scale;
+      dxShoulder >= 0.48 * k * scale;
 
     const passesHoldGeometry =
       isHorizontalHold &&
