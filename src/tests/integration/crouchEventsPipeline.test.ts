@@ -77,9 +77,9 @@ describe("Aşama 4 Integration: CROUCH Pipeline (10 & 11: duplicate/backwards ts
       { ts: 1033 },
       { ts: 1066 },
       { ts: 1100 },
-      // Start crouch
-      { ts: 1140, shoulderY: 0.43, hipY: 0.69 },
-      { ts: 1230, shoulderY: 0.43, hipY: 0.69 },
+      // Start full crouch (shoulderDropNorm >= 0.80 threshold; provisional 0.32 fixture updated to match real-trace calibration)
+      { ts: 1140, shoulderY: 0.57, hipY: 0.82 },
+      { ts: 1230, shoulderY: 0.57, hipY: 0.82 },
     ]);
 
     for (const s of states) {
@@ -94,7 +94,7 @@ describe("Aşama 4 Integration: CROUCH Pipeline (10 & 11: duplicate/backwards ts
 
     // 11. Long frame gap (1000ms > 250ms maxFrameGapMs) -> closes active CROUCH with timeout, no false started
     const afterGap = buildPoseSequence([
-      { ts: 2300, shoulderY: 0.43, hipY: 0.69 },
+      { ts: 2300, shoulderY: 0.57, hipY: 0.82 },
     ])[0]!;
     const gapEvents = pipeline.process(afterGap);
     expect(gapEvents.some((e) => e.action === "CROUCH" && e.phase === "ended" && e.endReason === "timeout")).toBe(

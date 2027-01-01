@@ -241,14 +241,15 @@ describe("MotionDiagnosticRecorder (Diagnostics & Replay)", () => {
     });
     pipeline.completeManualCalibration("player-1");
 
+    // Crouch frames updated to >= 0.80*scale shoulder drop (provisional 0.32 fixture superseded by calibrated 0.80 threshold)
     const postCalibrationFrames = buildRawInputs([
       { ts: 1140, shoulderY: 0.35, hipY: 0.6 },
       { ts: 1173, shoulderY: 0.35, hipY: 0.6 },
       { ts: 1206, shoulderY: 0.35, hipY: 0.6 },
       { ts: 1240, shoulderY: 0.35, hipY: 0.6 },
-      { ts: 1280, shoulderY: 0.43, hipY: 0.69 },
-      { ts: 1320, shoulderY: 0.43, hipY: 0.69 },
-      { ts: 1370, shoulderY: 0.43, hipY: 0.69 },
+      { ts: 1280, shoulderY: 0.57, hipY: 0.82 },
+      { ts: 1320, shoulderY: 0.57, hipY: 0.82 },
+      { ts: 1370, shoulderY: 0.57, hipY: 0.82 },
     ]);
     for (const f of postCalibrationFrames) {
       recorder.recordPoseFrame(f);

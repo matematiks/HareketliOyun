@@ -185,7 +185,7 @@ export class CrouchDetector implements ActionDetector {
         return [];
       }
 
-      const passesEnter = hipDropNorm >= 0.26 && shoulderDropNorm >= 0.22;
+      const passesEnter = hipDropNorm >= 0.26 && shoulderDropNorm >= 0.8;
       if (passesEnter) {
         this.sharedRef.setConfirmingCrouch(true);
         if (this.confirmStartedAt === null) {

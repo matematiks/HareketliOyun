@@ -138,25 +138,30 @@ describe("CrouchDetector (Aşama 4 - TDD)", () => {
     const ctx = createContext();
 
     const seq = makeCrouchSequence([
-      // Calibrate standing (shoulder=0.35, hip=0.60, scale=0.25)
+      // Calibrate standing (shoulder=0.35, hip=0.60, scale=0.25).
+      // Threshold note: shoulderDropNorm entry threshold moved from provisional 0.22 to 0.80
+      // based on real trace calibration (rejects 0.28..0.56 side-step lunges), so a genuine
+      // crouch fixture uses drop >= 0.85*scale (shoulderY: 0.57, hipY: 0.82 -> +0.22 = 0.88*scale).
       { ts: 1000 },
       { ts: 1033 },
       { ts: 1066 },
       { ts: 1100 },
-      // Both hip (+0.08 => 0.32*scale >= 0.26) & shoulder (+0.07 => 0.28*scale >= 0.22) drop
-      { ts: 1140, shoulderY: 0.42, hipY: 0.68 }, // confirming (< 80ms)
-      { ts: 1230, shoulderY: 0.42, hipY: 0.68 }, // >= 80ms -> started!
+      // Half-crouch (< 0.80 shoulder drop) must NOT trigger CROUCH
+      { ts: 1110, shoulderY: 0.48, hipY: 0.73 },
+      // Full crouch: both hip & shoulder drop >= 0.88*scale
+      { ts: 1140, shoulderY: 0.57, hipY: 0.82 }, // confirming (< 80ms)
+      { ts: 1230, shoulderY: 0.57, hipY: 0.82 }, // >= 80ms -> started!
       // Fluctuate inside hysteresis band (hip=0.645 -> +0.18*scale, shoulder=0.39 -> +0.16*scale) -> stays ongoing!
       { ts: 1270, shoulderY: 0.39, hipY: 0.645 },
       { ts: 1310, shoulderY: 0.4, hipY: 0.65 },
       // Stand back up past exit threshold (hip=0.61 -> +0.04*scale <= 0.12) -> ended (completed)
       { ts: 1360, shoulderY: 0.36, hipY: 0.61 },
       // Immediately crouch again inside cooldown (< 180ms from 1360 -> 1480ms) -> must NOT start yet
-      { ts: 1410, shoulderY: 0.43, hipY: 0.69 },
-      { ts: 1500, shoulderY: 0.43, hipY: 0.69 },
+      { ts: 1410, shoulderY: 0.57, hipY: 0.82 },
+      { ts: 1500, shoulderY: 0.57, hipY: 0.82 },
       // Past cooldown (1360 + 180 = 1540) -> confirms and starts second crouch
-      { ts: 1560, shoulderY: 0.43, hipY: 0.69 },
-      { ts: 1650, shoulderY: 0.43, hipY: 0.69 },
+      { ts: 1560, shoulderY: 0.57, hipY: 0.82 },
+      { ts: 1650, shoulderY: 0.57, hipY: 0.82 },
     ]);
 
     const events: MotionEvent[] = [];
@@ -185,13 +190,13 @@ describe("CrouchDetector (Aşama 4 - TDD)", () => {
       { ts: 1033 },
       { ts: 1066 },
       { ts: 1100 },
-      // Crouch
-      { ts: 1140, shoulderY: 0.43, hipY: 0.69 },
-      { ts: 1230, shoulderY: 0.43, hipY: 0.69 },
+      // Full crouch (>= 0.80*scale drop)
+      { ts: 1140, shoulderY: 0.57, hipY: 0.82 },
+      { ts: 1230, shoulderY: 0.57, hipY: 0.82 },
       // 7. Brief 90ms occlusion (< 200ms) -> stays active
       { ts: 1320, detected: false, status: "reacquiring" },
       // Back in crouch -> ongoing
-      { ts: 1360, shoulderY: 0.43, hipY: 0.69 },
+      { ts: 1360, shoulderY: 0.57, hipY: 0.82 },
       // 8. Prolonged occlusion (> 200ms) -> ends with lost, BUT keeps standingHipY calibrated!
       { ts: 1410, detected: false, status: "lost" },
       { ts: 1650, detected: false, status: "lost" },
@@ -255,11 +260,11 @@ describe("CrouchDetector (Aşama 4 - TDD)", () => {
       expect(detector.process(s, ctx)).toEqual([]);
     }
 
-    // Now at the closer distance (scale=0.35), genuine crouch drops BOTH shoulders & hips together
+    // Now at the closer distance (scale=0.35), genuine crouch drops BOTH shoulders & hips together (>= 0.80*scale = +0.28)
     const closerCrouch = makeCrouchSequence([
-      { ts: 1440, shoulderY: 0.46, hipY: 0.82 },
-      { ts: 1500, shoulderY: 0.46, hipY: 0.82 },
-      { ts: 1560, shoulderY: 0.46, hipY: 0.82 },
+      { ts: 1440, shoulderY: 0.67, hipY: 1.02 },
+      { ts: 1500, shoulderY: 0.67, hipY: 1.02 },
+      { ts: 1560, shoulderY: 0.67, hipY: 1.02 },
     ]);
 
     const crouchEvents: MotionEvent[] = [];
@@ -279,9 +284,9 @@ describe("CrouchDetector (Aşama 4 - TDD)", () => {
       { ts: 1066, shoulderY: 0.35, hipY: 0.6 },
       { ts: 1100, shoulderY: 0.35, hipY: 0.6 },
     ];
-    // Hold crouch for 1.5s -> must stay active and NOT treat crouch as new upright baseline
+    // Hold full crouch for 1.5s -> must stay active and NOT treat crouch as new upright baseline
     for (let t = 1140; t <= 2640; t += 50) {
-      frames.push({ ts: t, shoulderY: 0.43, hipY: 0.69 });
+      frames.push({ ts: t, shoulderY: 0.57, hipY: 0.82 });
     }
     const events: MotionEvent[] = [];
     for (const s of makeCrouchSequence(frames)) {
@@ -302,10 +307,10 @@ describe("CrouchDetector (Aşama 4 - TDD)", () => {
       { ts: 1033, centerX: 0.5, shoulderY: 0.35, hipY: 0.6 },
       { ts: 1066, centerX: 0.5, shoulderY: 0.35, hipY: 0.6 },
       { ts: 1100, centerX: 0.5, shoulderY: 0.35, hipY: 0.6 },
-      // Wide sideways step with natural hip/shoulder dip (isoVx >> 0.18 * k)
-      { ts: 1140, centerX: 0.56, shoulderY: 0.42, hipY: 0.68 },
-      { ts: 1180, centerX: 0.62, shoulderY: 0.43, hipY: 0.69 },
-      { ts: 1230, centerX: 0.68, shoulderY: 0.43, hipY: 0.69 },
+      // Wide sideways step with natural hip/shoulder dip even exceeding 0.80*scale (isoVx >> 0.18 * k)
+      { ts: 1140, centerX: 0.56, shoulderY: 0.56, hipY: 0.81 },
+      { ts: 1180, centerX: 0.62, shoulderY: 0.57, hipY: 0.82 },
+      { ts: 1230, centerX: 0.68, shoulderY: 0.57, hipY: 0.82 },
       // Stand upright at new side position
       { ts: 1280, centerX: 0.68, shoulderY: 0.35, hipY: 0.6 },
     ]);
@@ -315,5 +320,29 @@ describe("CrouchDetector (Aşama 4 - TDD)", () => {
       events.push(...detector.process(s, ctx));
     }
     expect(events.some((e) => e.phase === "started")).toBe(false);
+  });
+
+  it("13. Rejects shallow half-crouch (< 0.80 shoulderDropNorm) while detecting full crouch (>= 0.80)", () => {
+    const detector = new CrouchDetector();
+    const ctx = createContext();
+
+    const seq = makeCrouchSequence([
+      { ts: 1000, shoulderY: 0.35, hipY: 0.6 },
+      { ts: 1033, shoulderY: 0.35, hipY: 0.6 },
+      { ts: 1066, shoulderY: 0.35, hipY: 0.6 },
+      { ts: 1100, shoulderY: 0.35, hipY: 0.6 },
+      // Half-crouch: +0.15 drop -> 0.60*scale (< 0.80 entry threshold) -> must NOT start CROUCH
+      { ts: 1140, shoulderY: 0.5, hipY: 0.75 },
+      { ts: 1220, shoulderY: 0.5, hipY: 0.75 },
+      { ts: 1320, shoulderY: 0.5, hipY: 0.75 },
+      // Full crouch: +0.22 drop -> 0.88*scale (>= 0.80) -> MUST start CROUCH
+      { ts: 1380, shoulderY: 0.57, hipY: 0.82 },
+      { ts: 1470, shoulderY: 0.57, hipY: 0.82 },
+    ]);
+
+    const events = seq.flatMap((s) => detector.process(s, ctx));
+    const starts = events.filter((e) => e.phase === "started");
+    expect(starts).toHaveLength(1);
+    expect(starts[0]!.timestamp).toBe(1470);
   });
 });

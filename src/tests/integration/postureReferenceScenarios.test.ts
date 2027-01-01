@@ -91,13 +91,13 @@ describe("Shared PostureReference Real-World Scenarios (TDD)", () => {
       { ts: 1366, shoulderY: 0.35, hipY: 0.6 },
       { ts: 1400, shoulderY: 0.35, hipY: 0.6 },
       { ts: 1433, shoulderY: 0.35, hipY: 0.6 },
-      // Now user crouches down
-      { ts: 1480, shoulderY: 0.43, hipY: 0.69 },
-      { ts: 1520, shoulderY: 0.43, hipY: 0.69 },
-      { ts: 1560, shoulderY: 0.43, hipY: 0.69 },
-      { ts: 1600, shoulderY: 0.43, hipY: 0.69 },
-      { ts: 1640, shoulderY: 0.43, hipY: 0.69 },
-      { ts: 1680, shoulderY: 0.43, hipY: 0.69 },
+      // Now user crouches down deeply (>= 0.80*scale; note shoulderWidthIso=0.267 gives scale=0.307, so +0.27 = 0.88*scale)
+      { ts: 1480, shoulderY: 0.62, hipY: 0.87 },
+      { ts: 1520, shoulderY: 0.62, hipY: 0.87 },
+      { ts: 1560, shoulderY: 0.62, hipY: 0.87 },
+      { ts: 1600, shoulderY: 0.62, hipY: 0.87 },
+      { ts: 1640, shoulderY: 0.62, hipY: 0.87 },
+      { ts: 1680, shoulderY: 0.62, hipY: 0.87 },
     ];
 
     for (const s of buildMotionStates(samples)) {
@@ -130,12 +130,12 @@ describe("Shared PostureReference Real-World Scenarios (TDD)", () => {
       { ts: 1180, detected: false, status: "lost" },
       { ts: 1360, detected: false, status: "lost" },
       { ts: 1540, detected: false, status: "lost" },
-      // Returns already crouched for ~200ms
-      { ts: 1680, shoulderY: 0.43, hipY: 0.69 },
-      { ts: 1720, shoulderY: 0.43, hipY: 0.69 },
-      { ts: 1760, shoulderY: 0.43, hipY: 0.69 },
-      { ts: 1800, shoulderY: 0.43, hipY: 0.69 },
-      { ts: 1840, shoulderY: 0.43, hipY: 0.69 },
+      // Returns already crouched for ~200ms (>= 0.80*scale with scale=0.307)
+      { ts: 1680, shoulderY: 0.62, hipY: 0.87 },
+      { ts: 1720, shoulderY: 0.62, hipY: 0.87 },
+      { ts: 1760, shoulderY: 0.62, hipY: 0.87 },
+      { ts: 1800, shoulderY: 0.62, hipY: 0.87 },
+      { ts: 1840, shoulderY: 0.62, hipY: 0.87 },
       // Stands back up fully (exceeds cooldown)
       { ts: 1900, shoulderY: 0.35, hipY: 0.6 },
       { ts: 1950, shoulderY: 0.35, hipY: 0.6 },
@@ -143,12 +143,12 @@ describe("Shared PostureReference Real-World Scenarios (TDD)", () => {
       { ts: 2050, shoulderY: 0.35, hipY: 0.6 },
       { ts: 2100, shoulderY: 0.35, hipY: 0.6 },
       { ts: 2150, shoulderY: 0.35, hipY: 0.6 },
-      // Crouches again -> MUST trigger CROUCH
-      { ts: 2200, shoulderY: 0.43, hipY: 0.69 },
-      { ts: 2240, shoulderY: 0.43, hipY: 0.69 },
-      { ts: 2280, shoulderY: 0.43, hipY: 0.69 },
-      { ts: 2320, shoulderY: 0.43, hipY: 0.69 },
-      { ts: 2360, shoulderY: 0.43, hipY: 0.69 },
+      // Crouches again (>= 0.80*scale) -> MUST trigger CROUCH
+      { ts: 2200, shoulderY: 0.62, hipY: 0.87 },
+      { ts: 2240, shoulderY: 0.62, hipY: 0.87 },
+      { ts: 2280, shoulderY: 0.62, hipY: 0.87 },
+      { ts: 2320, shoulderY: 0.62, hipY: 0.87 },
+      { ts: 2360, shoulderY: 0.62, hipY: 0.87 },
     ];
 
     for (const s of buildMotionStates(samples)) {
@@ -246,17 +246,17 @@ describe("Shared PostureReference Real-World Scenarios (TDD)", () => {
       );
     }
 
-    // Subsequent run still calibrates & triggers CROUCH cleanly
+    // Subsequent run still calibrates & triggers CROUCH cleanly (>= 0.80*scale threshold with scale=0.307)
     const afterResets = buildMotionStates([
       { ts: 2000 },
       { ts: 2033 },
       { ts: 2066 },
       { ts: 2100 },
-      { ts: 2140, shoulderY: 0.43, hipY: 0.69 },
-      { ts: 2180, shoulderY: 0.43, hipY: 0.69 },
-      { ts: 2220, shoulderY: 0.43, hipY: 0.69 },
-      { ts: 2260, shoulderY: 0.43, hipY: 0.69 },
-      { ts: 2300, shoulderY: 0.43, hipY: 0.69 },
+      { ts: 2140, shoulderY: 0.62, hipY: 0.87 },
+      { ts: 2180, shoulderY: 0.62, hipY: 0.87 },
+      { ts: 2220, shoulderY: 0.62, hipY: 0.87 },
+      { ts: 2260, shoulderY: 0.62, hipY: 0.87 },
+      { ts: 2300, shoulderY: 0.62, hipY: 0.87 },
     ]);
     const events: MotionEvent[] = [];
     for (const s of afterResets) {
