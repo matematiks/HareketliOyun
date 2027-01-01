@@ -183,4 +183,20 @@ describe("HandRaiseDetector (Aşama 2 - TDD)", () => {
     expect(lost[0]!.phase).toBe("ended");
     expect(lost[0]!.endReason).toBe("lost");
   });
+
+  it("rejects minor chin-level wrist swings during walking/approach while detecting deliberate overhead hand raise", () => {
+    const detector = new HandRaiseDetector();
+    const ctx = createContext();
+
+    // Shoulder y = 0.40, scale = 0.25 -> minor wrist lift to 0.33 (0.28 * scale above shoulder < 0.35 * scale)
+    expect(detector.process(makePoseState(1000, { leftWristY: 0.33 }), ctx)).toEqual([]);
+    expect(detector.process(makePoseState(1100, { leftWristY: 0.33 }), ctx)).toEqual([]);
+    expect(detector.process(makePoseState(1200, { leftWristY: 0.33 }), ctx)).toEqual([]);
+
+    // Deliberate raise above forehead/head (y = 0.22 -> 0.72 * scale) triggers cleanly
+    detector.process(makePoseState(1300, { leftWristY: 0.22 }), ctx);
+    const started = detector.process(makePoseState(1400, { leftWristY: 0.22 }), ctx);
+    expect(started).toHaveLength(1);
+    expect(started[0]!.phase).toBe("started");
+  });
 });

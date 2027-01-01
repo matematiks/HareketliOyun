@@ -77,6 +77,7 @@ export class PostureReference {
 
   private calibSamples: CalibSample[] = [];
   private upwardRecoverySamples: CalibSample[] = [];
+  private scaleAdaptSamples: CalibSample[] = [];
   private moveRelocateSamples: CalibSample[] = [];
 
   public isMoveCalibrated(): boolean {
@@ -177,6 +178,7 @@ export class PostureReference {
     this.prevHipY = null;
     this.prevShoulderY = null;
     this.upwardRecoverySamples = [];
+    this.scaleAdaptSamples = [];
     this.moveRelocateSamples = [];
   }
 
@@ -377,6 +379,7 @@ export class PostureReference {
     this.calibratedAtCenterX = null;
     this.calibSamples = [];
     this.upwardRecoverySamples = [];
+    this.scaleAdaptSamples = [];
     this.moveRelocateSamples = [];
   }
 
@@ -448,6 +451,7 @@ export class PostureReference {
 
     if (anyActiveOrConfirming) {
       this.upwardRecoverySamples = [];
+      this.scaleAdaptSamples = [];
       this.moveRelocateSamples = [];
       return;
     }
@@ -456,6 +460,7 @@ export class PostureReference {
     const isSlowHorizontally = Math.abs(obs.isoVx) < 0.14 * k;
     if (!isSlowHorizontally) {
       this.upwardRecoverySamples = [];
+      this.scaleAdaptSamples = [];
       this.moveRelocateSamples = [];
       return;
     }
@@ -469,9 +474,13 @@ export class PostureReference {
       const hipDropNorm = (obs.hipY - this.standingHipY) / this.standingScale;
       const shoulderDropNorm =
         (obs.shoulderY - this.standingShoulderY) / this.standingScale;
+      const scaleRatio = obs.scale / this.standingScale;
+      const shoulderDropCurrScale =
+        (obs.shoulderY - this.standingShoulderY) / Math.max(0.08, obs.scale);
 
       // Case A: User stood UP significantly higher than seated/low initial baseline
       if (hipDropNorm <= -0.15 && shoulderDropNorm <= -0.15) {
+        this.scaleAdaptSamples = [];
         this.upwardRecoverySamples.push({
           isoX: obs.isoX,
           scale: obs.scale,
@@ -509,13 +518,6 @@ export class PostureReference {
 
       this.upwardRecoverySamples = [];
 
-      // Case C: User is crouching -> keep standing reference frozen!
-      if (hipDropNorm >= 0.12 || shoulderDropNorm >= 0.12) {
-        this.moveRelocateSamples = [];
-        return;
-      }
-
-      // Case B: Upright & near baseline & steady vertically -> slowly adapt reference
       const hipVy =
         dtSec > 0.001 && this.prevHipY !== null
           ? Math.abs(obs.hipY - this.prevHipY) / dtSec
@@ -524,7 +526,54 @@ export class PostureReference {
         dtSec > 0.001 && this.prevShoulderY !== null
           ? Math.abs(obs.shoulderY - this.prevShoulderY) / dtSec
           : 0;
+      const verticallySteady =
+        hipVy < 0.28 * obs.scale && shoulderVy < 0.28 * obs.scale;
 
+      // Case A2: User stepped closer/farther and is standing UPRIGHT & STATIONARY
+      // (scale changed >= 12% and shoulders did NOT crouch downward) -> safely adapt standing scale.
+      if (
+        Math.abs(scaleRatio - 1) >= 0.12 &&
+        shoulderDropCurrScale < 0.16 &&
+        verticallySteady &&
+        Math.abs(obs.isoVx) < 0.1 * k
+      ) {
+        this.scaleAdaptSamples.push({
+          isoX: obs.isoX,
+          scale: obs.scale,
+          hipY: obs.hipY,
+          shoulderY: obs.shoulderY,
+          hasHips: true,
+        });
+        if (this.scaleAdaptSamples.length > CALIBRATION_WINDOW_FRAMES) {
+          this.scaleAdaptSamples.shift();
+        }
+        if (this.scaleAdaptSamples.length === CALIBRATION_WINDOW_FRAMES) {
+          const hips = this.scaleAdaptSamples.map((s) => s.hipY);
+          const shoulders = this.scaleAdaptSamples.map((s) => s.shoulderY);
+          if (
+            Math.max(...hips) - Math.min(...hips) <= 0.06 * obs.scale &&
+            Math.max(...shoulders) - Math.min(...shoulders) <= 0.06 * obs.scale
+          ) {
+            this.standingHipY = hips.reduce((a, b) => a + b, 0) / hips.length;
+            this.standingShoulderY =
+              shoulders.reduce((a, b) => a + b, 0) / shoulders.length;
+            this.standingScale =
+              this.scaleAdaptSamples.reduce((a, b) => a + b.scale, 0) /
+              this.scaleAdaptSamples.length;
+            this.scaleAdaptSamples = [];
+          }
+        }
+        return;
+      }
+      this.scaleAdaptSamples = [];
+
+      // Case C: User is crouching -> keep standing reference frozen!
+      if (hipDropNorm >= 0.12 || shoulderDropNorm >= 0.12) {
+        this.moveRelocateSamples = [];
+        return;
+      }
+
+      // Case B: Upright & near baseline & steady vertically -> slowly adapt reference
       if (hipVy >= 0.35 * this.standingScale || shoulderVy >= 0.35 * this.standingScale) {
         return;
       }

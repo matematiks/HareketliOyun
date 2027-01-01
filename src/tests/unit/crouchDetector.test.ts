@@ -230,4 +230,65 @@ describe("CrouchDetector (Aşama 4 - TDD)", () => {
     }
     expect(detector.isCalibrated()).toBe(true);
   });
+
+  it("10. Rejects CROUCH during perspective camera approach (scale growth), adapts safely only while upright & steady, and still detects crouch afterwards", () => {
+    const detector = new CrouchDetector();
+    const ctx = createContext();
+
+    const approachThenCrouch = makeCrouchSequence([
+      // Calibrate far standing (shoulder=0.35, hip=0.60, scale=0.25)
+      { ts: 1000, shoulderY: 0.35, hipY: 0.6 },
+      { ts: 1033, shoulderY: 0.35, hipY: 0.6 },
+      { ts: 1066, shoulderY: 0.35, hipY: 0.6 },
+      { ts: 1100, shoulderY: 0.35, hipY: 0.6 },
+      // User steps closer -> apparent torso expands (0.25 -> 0.35): shoulders ~0.37 (+0.02), hips ~0.72 (+0.12)
+      { ts: 1140, shoulderY: 0.36, hipY: 0.66 },
+      { ts: 1180, shoulderY: 0.37, hipY: 0.7 },
+      { ts: 1220, shoulderY: 0.37, hipY: 0.72 },
+      { ts: 1260, shoulderY: 0.37, hipY: 0.72 },
+      { ts: 1300, shoulderY: 0.37, hipY: 0.72 },
+      { ts: 1340, shoulderY: 0.37, hipY: 0.72 },
+      { ts: 1380, shoulderY: 0.37, hipY: 0.72 },
+    ]);
+
+    for (const s of approachThenCrouch) {
+      expect(detector.process(s, ctx)).toEqual([]);
+    }
+
+    // Now at the closer distance (scale=0.35), genuine crouch drops BOTH shoulders & hips together
+    const closerCrouch = makeCrouchSequence([
+      { ts: 1440, shoulderY: 0.46, hipY: 0.82 },
+      { ts: 1500, shoulderY: 0.46, hipY: 0.82 },
+      { ts: 1560, shoulderY: 0.46, hipY: 0.82 },
+    ]);
+
+    const crouchEvents: MotionEvent[] = [];
+    for (const s of closerCrouch) {
+      crouchEvents.push(...detector.process(s, ctx));
+    }
+    expect(crouchEvents.some((e) => e.phase === "started")).toBe(true);
+  });
+
+  it("11. Never adapts standing reference while user stays crouched", () => {
+    const detector = new CrouchDetector();
+    const ctx = createContext();
+
+    const frames: PoseFrameSpec[] = [
+      { ts: 1000, shoulderY: 0.35, hipY: 0.6 },
+      { ts: 1033, shoulderY: 0.35, hipY: 0.6 },
+      { ts: 1066, shoulderY: 0.35, hipY: 0.6 },
+      { ts: 1100, shoulderY: 0.35, hipY: 0.6 },
+    ];
+    // Hold crouch for 1.5s -> must stay active and NOT treat crouch as new upright baseline
+    for (let t = 1140; t <= 2640; t += 50) {
+      frames.push({ ts: t, shoulderY: 0.43, hipY: 0.69 });
+    }
+    const events: MotionEvent[] = [];
+    for (const s of makeCrouchSequence(frames)) {
+      events.push(...detector.process(s, ctx));
+    }
+    expect(events.filter((e) => e.phase === "started")).toHaveLength(1);
+    expect(events.some((e) => e.phase === "ended")).toBe(false);
+    expect(detector.isActive()).toBe(true);
+  });
 });

@@ -123,9 +123,14 @@ export class CrouchDetector implements ActionDetector {
     const baseShoulderY = this.sharedRef.standingShoulderY!;
     const baseScale = this.sharedRef.standingScale!;
 
-    const hipDropNorm = (obs.hipY - baseHipY) / baseScale;
-    const shoulderDropNorm = (obs.shoulderY - baseShoulderY) / baseScale;
     const scaleRatio = baseScale > 0 ? obs.scale / baseScale : 1;
+    const effectiveScale = Math.max(baseScale, obs.scale);
+    const hipDropNorm = (obs.hipY - baseHipY) / effectiveScale;
+    const shoulderDropNorm = (obs.shoulderY - baseShoulderY) / effectiveScale;
+    // Perspective approach grows apparent torso scale while shoulders do not crouch downward together with hips
+    const isPerspectiveGrowth =
+      scaleRatio >= 1.12 &&
+      obs.shoulderY - baseShoulderY < (obs.scale - baseScale) * 1.15;
 
     if (!this.active) {
       if (ts < this.cooldownUntil) {
@@ -136,6 +141,22 @@ export class CrouchDetector implements ActionDetector {
           action: this.action,
           decision: "rejected",
           rejectionReason: "crouch:cooldown",
+          scale: Number(obs.scale.toFixed(4)),
+          scaleRatio: Number(scaleRatio.toFixed(4)),
+          hipDropNorm: Number(hipDropNorm.toFixed(4)),
+          shoulderDropNorm: Number(shoulderDropNorm.toFixed(4)),
+        });
+        return [];
+      }
+
+      if (isPerspectiveGrowth) {
+        this.confirmStartedAt = null;
+        this.sharedRef.setConfirmingCrouch(false);
+        context.onDiagnostic?.({
+          timestamp: ts,
+          action: this.action,
+          decision: "rejected",
+          rejectionReason: "crouch:scale-growth",
           scale: Number(obs.scale.toFixed(4)),
           scaleRatio: Number(scaleRatio.toFixed(4)),
           hipDropNorm: Number(hipDropNorm.toFixed(4)),
@@ -208,8 +229,8 @@ export class CrouchDetector implements ActionDetector {
       return [];
     }
 
-    // Active crouch: exit only when standing back up past hysteresis threshold
-    if (hipDropNorm <= 0.12 || shoulderDropNorm <= 0.1) {
+    // Active crouch: exit when standing back up or if perspective approach expanded scale upright
+    if (hipDropNorm <= 0.12 || shoulderDropNorm <= 0.1 || isPerspectiveGrowth) {
       this.active = false;
       this.sharedRef.activeCrouch = false;
       this.cooldownUntil = ts + cooldownMs;

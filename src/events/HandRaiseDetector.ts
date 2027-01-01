@@ -80,8 +80,8 @@ export class HandRaiseDetector implements ActionDetector {
     state: ContinuousMotionState,
     context: ActionDetectorContext
   ): MotionEvent[] {
-    const scale = resolveIsotropicBodyScale(state);
-    const enterDeltaY = 0.25 * scale;
+    const scale = Math.max(0.16, resolveIsotropicBodyScale(state));
+    const enterDeltaY = 0.35 * scale;
     const exitDeltaY = 0.05 * scale;
     const wasActive = this.isActive();
     const prevSide = this.currentSide;
