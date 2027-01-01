@@ -31,11 +31,14 @@
             <option value="raw">Profile: Raw (No Filter)</option>
           </select>
           <button id="btn-benchmark" class="btn">Run 10s Benchmark</button>
+          <button id="btn-calibrate" class="btn">Kalibre et</button>
+          <span id="calibration-status-badge" class="calib-badge calib-waiting">Duruş: Bekliyor</span>
         </div>
         <p id="camera-status-text" class="subtitle" style="margin: 6px 0 2px;">Camera: Idle</p>
         <p id="pose-telemetry-text" class="subtitle mono" style="margin: 0 0 2px;">Pose: initializing • Model: loading...</p>
         <p id="quality-telemetry-text" class="subtitle mono" style="margin: 0 0 2px;">Pipeline (capture→render-submit): —</p>
         <p id="benchmark-result-text" class="subtitle mono" style="margin: 0 0 2px;"></p>
+        <p id="loop-error-text" class="subtitle mono loop-error-banner" hidden></p>
         <p class="subtitle" style="margin: 0 0 8px;">Fixed Framing: Digital zoom &amp; auto-framing are disabled. On macOS, ensure Video Effects → Center Stage is OFF if available.</p>
 
         <div class="stage-grid">

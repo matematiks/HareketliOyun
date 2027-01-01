@@ -44,11 +44,19 @@ void humanVision.initializeModel();
 const eventDispatcher = new MovementEventDispatcher();
 const eventPipeline = new MovementEventPipeline(
   eventDispatcher,
-  createStandardMotionDetectorFactories()
+  createStandardMotionDetectorFactories(),
+  undefined,
+  (err, action) => {
+    showRuntimeLoopError(
+      `Detector error (${action}): ${err instanceof Error ? err.message : String(err)}`
+    );
+  }
 );
 const eventMonitorStore = new EventMonitorStore(50);
 let monitorDirty = true;
 let lastRenderedTrackingStatus: string | null = null;
+let lastCalibrationUiKey: string | null = null;
+let calibrationCountdownTimer: number | null = null;
 
 eventDispatcher.subscribe((evt) => {
   eventMonitorStore.record(evt);
@@ -58,8 +66,21 @@ eventDispatcher.subscribe((evt) => {
 // Avatar and MovementEventPipeline consume ONLY MotionOutputAPI (ContinuousMotionState)
 humanVision.getMotionEngine().subscribe((motionState) => {
   if (activeVisionMode === "human-pose") {
-    avatarEngine.update(motionState);
-    eventPipeline.process(motionState);
+    try {
+      avatarEngine.update(motionState);
+    } catch (err) {
+      showRuntimeLoopError(
+        `Avatar error: ${err instanceof Error ? err.message : String(err)}`
+      );
+    }
+    try {
+      eventPipeline.process(motionState);
+    } catch (err) {
+      showRuntimeLoopError(
+        `Event pipeline error: ${err instanceof Error ? err.message : String(err)}`
+      );
+    }
+    syncCalibrationBadge();
     renderEventMonitor(motionState.trackingStatus);
   }
 });
@@ -87,6 +108,9 @@ const btnSimToggle = document.getElementById("btn-sim-toggle") as HTMLButtonElem
 const setVisionMode = document.getElementById("set-vision-mode") as HTMLSelectElement;
 const setMotionProfile = document.getElementById("set-motion-profile") as HTMLSelectElement;
 const btnBenchmark = document.getElementById("btn-benchmark") as HTMLButtonElement;
+const btnCalibrate = document.getElementById("btn-calibrate") as HTMLButtonElement;
+const calibStatusBadge = document.getElementById("calibration-status-badge") as HTMLElement;
+const loopErrorText = document.getElementById("loop-error-text") as HTMLElement;
 const cameraStatusText = document.getElementById("camera-status-text") as HTMLElement;
 const poseTelemetryText = document.getElementById("pose-telemetry-text") as HTMLElement;
 const qualityTelemetryText = document.getElementById("quality-telemetry-text") as HTMLElement;
@@ -137,12 +161,80 @@ function renderEventMonitor(trackingStatus: string): void {
     .join("");
 }
 
+function showRuntimeLoopError(message: string | null): void {
+  if (!message) {
+    loopErrorText.textContent = "";
+    loopErrorText.hidden = true;
+    return;
+  }
+  loopErrorText.textContent = message;
+  loopErrorText.hidden = false;
+}
+
+humanVision.subscribeLoopError((message) => {
+  showRuntimeLoopError(message);
+});
+
+function syncCalibrationBadge(): void {
+  const snap = eventPipeline.getPostureCalibrationSnapshot("player-1");
+  const key = `${snap.status}:${snap.countdownSeconds}`;
+  if (key === lastCalibrationUiKey) return;
+  lastCalibrationUiKey = key;
+
+  if (snap.status === "counting-down") {
+    calibStatusBadge.textContent = `Duruş: Bekliyor (${snap.countdownSeconds}s)`;
+    calibStatusBadge.className = "calib-badge calib-waiting";
+    btnCalibrate.textContent = `Kalibre et (${snap.countdownSeconds})`;
+  } else if (snap.status === "calibrated") {
+    calibStatusBadge.textContent = "Duruş: Kalibre";
+    calibStatusBadge.className = "calib-badge calib-ready";
+    btnCalibrate.textContent = "Kalibre et";
+  } else {
+    calibStatusBadge.textContent = "Duruş: Bekliyor";
+    calibStatusBadge.className = "calib-badge calib-waiting";
+    btnCalibrate.textContent = "Kalibre et";
+  }
+}
+
+function stopCalibrationCountdown(): void {
+  if (calibrationCountdownTimer !== null) {
+    window.clearInterval(calibrationCountdownTimer);
+    calibrationCountdownTimer = null;
+  }
+  eventPipeline.cancelManualCalibration("player-1");
+  syncCalibrationBadge();
+}
+
 function resetEventsAndMonitor(statusLabel = "IDLE"): void {
+  stopCalibrationCountdown();
   eventPipeline.reset();
   eventMonitorStore.clearActive();
   monitorDirty = true;
+  syncCalibrationBadge();
   renderEventMonitor(statusLabel);
 }
+
+btnCalibrate.addEventListener("click", () => {
+  stopCalibrationCountdown();
+  let remaining = 3;
+  eventPipeline.beginManualCalibration(remaining, "player-1", performance.now());
+  syncCalibrationBadge();
+
+  calibrationCountdownTimer = window.setInterval(() => {
+    remaining -= 1;
+    if (remaining <= 0) {
+      if (calibrationCountdownTimer !== null) {
+        window.clearInterval(calibrationCountdownTimer);
+        calibrationCountdownTimer = null;
+      }
+      eventPipeline.completeManualCalibration("player-1");
+      syncCalibrationBadge();
+      return;
+    }
+    eventPipeline.tickManualCalibration(remaining, "player-1");
+    syncCalibrationBadge();
+  }, 1000);
+});
 
 btnClearEvents.addEventListener("click", () => {
   eventMonitorStore.clearAll();
@@ -223,6 +315,8 @@ const syncModeUi = () => {
   btnSimToggle.hidden = isHuman;
   setMotionProfile.hidden = !isHuman;
   btnBenchmark.hidden = !isHuman;
+  btnCalibrate.hidden = !isHuman;
+  calibStatusBadge.hidden = !isHuman;
   poseTelemetryText.hidden = !isHuman;
   qualityTelemetryText.hidden = !isHuman;
   benchmarkResultText.hidden = !isHuman;
@@ -232,8 +326,10 @@ const syncModeUi = () => {
   if (isHuman) {
     humanVision.renderIdle();
     avatarEngine.renderIdle();
+    syncCalibrationBadge();
     renderEventMonitor("IDLE");
   } else {
+    showRuntimeLoopError(null);
     preview.render(engine.getTelemetry(), videoEl, simulationActive);
   }
 };

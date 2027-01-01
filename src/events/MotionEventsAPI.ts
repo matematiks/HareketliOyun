@@ -1,5 +1,6 @@
 import type { ContinuousMotionState } from "../human/MotionOutputAPI.ts";
 import type { PoseLandmarkName } from "../human/PoseTypes.ts";
+import type { PostureReference } from "./PostureReference.ts";
 
 export const MOTION_EVENTS_API_VERSION = "0.1.0" as const;
 
@@ -92,7 +93,8 @@ export interface ActionDetector {
 }
 
 export type ActionDetectorFactory = (
-  thresholds: MotionEventThresholdsConfig
+  thresholds: MotionEventThresholdsConfig,
+  postureRef?: PostureReference
 ) => ActionDetector;
 
 export type MotionEventListener = (event: MotionEvent) => void;

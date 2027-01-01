@@ -11,15 +11,26 @@ import {
   type MotionEventThresholdsConfig,
 } from "./MotionEventsAPI.ts";
 import type { MovementEventDispatcher } from "./MovementEventDispatcher.ts";
+import {
+  PostureReference,
+  type PostureCalibrationStatus,
+} from "./PostureReference.ts";
 
 interface PlayerDetectorState {
   lastTimestamp: number;
+  postureRef: PostureReference;
   detectors: ActionDetector[];
+}
+
+export interface PostureCalibrationSnapshot {
+  status: PostureCalibrationStatus;
+  countdownSeconds: number;
 }
 
 /**
  * Orchestrates per-player ActionDetectors over ContinuousMotionState frames,
- * enforcing monotonic timestamps, long-gap resets, loss termination, and fault isolation.
+ * enforcing monotonic timestamps, shared PostureReference ownership, long-gap resets,
+ * loss termination, and fault isolation.
  */
 export class MovementEventPipeline {
   private readonly dispatcher: MovementEventDispatcher;
@@ -48,30 +59,67 @@ export class MovementEventPipeline {
     return { ...this.thresholds };
   }
 
+  public getPostureCalibrationSnapshot(
+    playerId = "player-1"
+  ): PostureCalibrationSnapshot {
+    const pState = this.playerStates.get(playerId);
+    if (!pState) {
+      return { status: "waiting", countdownSeconds: 0 };
+    }
+    return {
+      status: pState.postureRef.getStatus(),
+      countdownSeconds: pState.postureRef.getCountdownSeconds(),
+    };
+  }
+
+  public beginManualCalibration(
+    seconds = 3,
+    playerId = "player-1",
+    timestamp = performance.now()
+  ): void {
+    const pState = this.ensurePlayerState(playerId);
+    const context: ActionDetectorContext = {
+      playerId,
+      thresholds: this.thresholds,
+      createEvent: (draft) => this.eventFactory.create(playerId, draft),
+    };
+    const emitted: MotionEvent[] = [];
+    this.closeAndResetAll(pState.detectors, timestamp, "reset", context, emitted);
+    this.dispatcher.dispatchAll(emitted);
+    pState.postureRef.beginManualCountdown(seconds);
+  }
+
+  public tickManualCalibration(remainingSeconds: number, playerId = "player-1"): void {
+    const pState = this.playerStates.get(playerId);
+    pState?.postureRef.tickManualCountdown(remainingSeconds);
+  }
+
+  public completeManualCalibration(playerId = "player-1"): void {
+    const pState = this.playerStates.get(playerId);
+    pState?.postureRef.completeManualCountdown();
+  }
+
+  public cancelManualCalibration(playerId = "player-1"): void {
+    const pState = this.playerStates.get(playerId);
+    pState?.postureRef.cancelManualCountdown();
+  }
+
   public process(state: ContinuousMotionState): MotionEvent[] {
     if (!Number.isFinite(state.timestamp)) {
       return [];
     }
 
     const playerId = state.playerId || "player-1";
-    let pState = this.playerStates.get(playerId);
-    if (!pState) {
-      pState = {
-        lastTimestamp: -Infinity,
-        detectors: this.detectorFactories.map((factory) => factory(this.thresholds)),
-      };
-      this.playerStates.set(playerId, pState);
-    }
+    const pState = this.ensurePlayerState(playerId);
 
     // Reject duplicate or backwards timestamps cleanly
     if (state.timestamp <= pState.lastTimestamp) {
       return [];
     }
 
+    const prevTimestamp = pState.lastTimestamp;
     const dtMs =
-      pState.lastTimestamp === -Infinity
-        ? 0
-        : state.timestamp - pState.lastTimestamp;
+      prevTimestamp === -Infinity ? 0 : state.timestamp - prevTimestamp;
     pState.lastTimestamp = state.timestamp;
 
     const context: ActionDetectorContext = {
@@ -82,8 +130,13 @@ export class MovementEventPipeline {
 
     const emitted: MotionEvent[] = [];
 
-    // Long frame gap: close active events and reset stale detector confirmation history
+    // Long frame gap: close active events and reset stale detector confirmation history,
+    // preserving shared posture calibration across short gaps.
     if (dtMs > this.thresholds.maxFrameGapMs) {
+      if (prevTimestamp !== -Infinity) {
+        pState.postureRef.markLost(prevTimestamp);
+      }
+      pState.postureRef.markLost(state.timestamp);
       this.closeAndResetAll(pState.detectors, state.timestamp, "timeout", context, emitted);
       this.dispatcher.dispatchAll(emitted);
       return emitted;
@@ -91,6 +144,7 @@ export class MovementEventPipeline {
 
     // Tracking lost: close all active events cleanly with endReason="lost"
     if (state.trackingStatus === "lost") {
+      pState.postureRef.markLost(state.timestamp);
       this.closeAndResetAll(pState.detectors, state.timestamp, "lost", context, emitted);
       this.dispatcher.dispatchAll(emitted);
       return emitted;
@@ -115,6 +169,7 @@ export class MovementEventPipeline {
     if (playerId !== undefined) {
       const pState = this.playerStates.get(playerId);
       if (pState) {
+        pState.postureRef.reset();
         for (const d of pState.detectors) d.reset();
         this.playerStates.delete(playerId);
       }
@@ -122,10 +177,27 @@ export class MovementEventPipeline {
       return;
     }
     for (const pState of this.playerStates.values()) {
+      pState.postureRef.reset();
       for (const d of pState.detectors) d.reset();
     }
     this.playerStates.clear();
     this.eventFactory.reset();
+  }
+
+  private ensurePlayerState(playerId: string): PlayerDetectorState {
+    let pState = this.playerStates.get(playerId);
+    if (!pState) {
+      const postureRef = new PostureReference();
+      pState = {
+        lastTimestamp: -Infinity,
+        postureRef,
+        detectors: this.detectorFactories.map((factory) =>
+          factory(this.thresholds, postureRef)
+        ),
+      };
+      this.playerStates.set(playerId, pState);
+    }
+    return pState;
   }
 
   private closeAndResetAll(

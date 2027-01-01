@@ -1,12 +1,6 @@
 import type { ContinuousMotionState } from "../human/MotionOutputAPI.ts";
 import type { PoseLandmarkName } from "../human/PoseTypes.ts";
-import {
-  REFERENCE_ASPECT_RATIO,
-  resolveAspectRatio,
-  resolveIsotropicBodyScale,
-  toIsotropicVx,
-  toIsotropicX,
-} from "./IsotropicCoords.ts";
+import { REFERENCE_ASPECT_RATIO } from "./IsotropicCoords.ts";
 import type {
   ActionDetector,
   ActionDetectorContext,
@@ -14,90 +8,19 @@ import type {
   MotionEvent,
   MotionEventEndReason,
 } from "./MotionEventsAPI.ts";
+import { PostureReference } from "./PostureReference.ts";
 
-interface CalibrationSample {
-  x: number;
-  scale: number;
+export type MoveReferenceState = PostureReference;
+
+export function createMoveReferenceState(): PostureReference {
+  return new PostureReference();
 }
-
-export interface MoveReferenceState {
-  phase: "calibrating" | "ready";
-  /** Calibrated horizontal reference in isotropic vertical-height-equivalent units */
-  baselineIsoX: number | null;
-  calibrationSamples: CalibrationSample[];
-  activeOwner: "MOVE_LEFT" | "MOVE_RIGHT" | null;
-  lastSampleTimestamp: number;
-  prevCenterX: number | null;
-  prevCenterTimestamp: number | null;
-}
-
-export function createMoveReferenceState(): MoveReferenceState {
-  return {
-    phase: "calibrating",
-    baselineIsoX: null,
-    calibrationSamples: [],
-    activeOwner: null,
-    lastSampleTimestamp: -Infinity,
-    prevCenterX: null,
-    prevCenterTimestamp: null,
-  };
-}
-
-function extractCenterAndVelocityX(
-  state: ContinuousMotionState,
-  minJointConfidence: number,
-  ref: MoveReferenceState
-): { valid: boolean; centerX: number; vx: number; confidence: number; centerY: number } {
-  const lHip = state.joints.left_hip;
-  const rHip = state.joints.right_hip;
-  const lShoulder = state.joints.left_shoulder;
-  const rShoulder = state.joints.right_shoulder;
-
-  const hipsValid =
-    lHip.valid &&
-    rHip.valid &&
-    lHip.position !== null &&
-    rHip.position !== null &&
-    lHip.confidence >= minJointConfidence &&
-    rHip.confidence >= minJointConfidence;
-
-  const shouldersValid =
-    lShoulder.valid &&
-    rShoulder.valid &&
-    lShoulder.position !== null &&
-    rShoulder.position !== null &&
-    lShoulder.confidence >= minJointConfidence &&
-    rShoulder.confidence >= minJointConfidence;
-
-  if (!state.bodyCenter || (!hipsValid && !shouldersValid)) {
-    return { valid: false, centerX: 0, vx: 0, confidence: 0, centerY: 0 };
-  }
-
-  const centerX = state.bodyCenter.x;
-  const centerY = state.bodyCenter.y;
-  const confidence = state.bodyCenter.confidence;
-
-  let vx = 0;
-  if (hipsValid && lHip.velocity && rHip.velocity) {
-    vx = (lHip.velocity.vx + rHip.velocity.vx) / 2;
-  } else if (shouldersValid && lShoulder.velocity && rShoulder.velocity) {
-    vx = (lShoulder.velocity.vx + rShoulder.velocity.vx) / 2;
-  } else if (ref.prevCenterX !== null && ref.prevCenterTimestamp !== null) {
-    const dtSec = (state.timestamp - ref.prevCenterTimestamp) / 1000;
-    if (dtSec >= 0.001 && dtSec <= 0.25) {
-      vx = (centerX - ref.prevCenterX) / dtSec;
-    }
-  }
-
-  return { valid: true, centerX, vx, confidence, centerY };
-}
-
-const CALIBRATION_WINDOW_FRAMES = 4;
 
 /**
  * Parameterized lateral body movement detector (MOVE_LEFT / MOVE_RIGHT).
- * Shares a calibrated MoveReferenceState per player so baselineCenterX is learned steadily,
- * frozen during motion, and safely recalibrated upon stopping, reversal, or tracking loss.
+ * Shares a calibrated PostureReference per player with MOVE sibling and CROUCH so
+ * baselineIsoX is learned steadily, slowly adapted while upright & still, frozen during
+ * motion/crouch, and preserved across brief tracking losses.
  */
 export class LateralMoveDetector implements ActionDetector {
   public readonly action: "MOVE_LEFT" | "MOVE_RIGHT";
@@ -109,7 +32,7 @@ export class LateralMoveDetector implements ActionDetector {
   ];
 
   private readonly direction: -1 | 1;
-  private readonly sharedRef: MoveReferenceState;
+  private readonly sharedRef: PostureReference;
 
   private active = false;
   private confirmStartedAt: number | null = null;
@@ -124,17 +47,21 @@ export class LateralMoveDetector implements ActionDetector {
   constructor(
     action: "MOVE_LEFT" | "MOVE_RIGHT",
     direction: -1 | 1,
-    sharedRef?: MoveReferenceState
+    sharedRef?: PostureReference
   ) {
     this.action = action;
     this.direction = direction;
-    this.sharedRef = sharedRef ?? createMoveReferenceState();
+    this.sharedRef = sharedRef ?? new PostureReference();
   }
 
   public isActive(): boolean {
     return this.active;
   }
 
+  /**
+   * Resets transient action state without discarding the shared posture reference
+   * (so brief tracking losses preserve calibration; full resets clear PostureReference explicitly).
+   */
   public reset(): void {
     this.active = false;
     this.confirmStartedAt = null;
@@ -145,15 +72,8 @@ export class LateralMoveDetector implements ActionDetector {
     this.lastConfidence = 0;
     this.lastPosition = undefined;
     this.peakIsoX = null;
-
-    this.sharedRef.phase = "calibrating";
-    this.sharedRef.baselineIsoX = null;
-    this.sharedRef.calibrationSamples = [];
-    if (this.sharedRef.activeOwner === this.action) {
-      this.sharedRef.activeOwner = null;
-    }
-    this.sharedRef.prevCenterX = null;
-    this.sharedRef.prevCenterTimestamp = null;
+    this.sharedRef.setConfirmingMove(this.action, false);
+    this.sharedRef.releaseMoveOwner(this.action);
   }
 
   public forceEnd(
@@ -182,17 +102,17 @@ export class LateralMoveDetector implements ActionDetector {
     const ts = state.timestamp;
     const { minJointConfidence, minConfirmMs, occlusionGraceMs, cooldownMs } =
       context.thresholds;
-    const scale = resolveIsotropicBodyScale(state);
-    const aspectRatio = resolveAspectRatio(state);
-    const sample = extractCenterAndVelocityX(state, minJointConfidence, this.sharedRef);
-    const isoX = toIsotropicX(sample.centerX, aspectRatio);
-    const isoVx = toIsotropicVx(sample.vx, aspectRatio);
-    const k = REFERENCE_ASPECT_RATIO; // 4/3 preserves exact 4:3 thresholds in isotropic units
+    const k = REFERENCE_ASPECT_RATIO;
+    const obs = this.sharedRef.observeFrame(state, minJointConfidence);
 
-    if (!sample.valid) {
+    if (!obs.validForMove) {
       this.confirmStartedAt = null;
+      this.sharedRef.setConfirmingMove(this.action, false);
       this.stopStartedAt = null;
       this.reverseStartedAt = null;
+      if (state.trackingStatus === "lost") {
+        this.sharedRef.markLost(ts);
+      }
       if (this.active) {
         const missingMs =
           this.lastValidAt !== null ? ts - this.lastValidAt : occlusionGraceMs + 1;
@@ -200,9 +120,9 @@ export class LateralMoveDetector implements ActionDetector {
           const conf = this.lastConfidence;
           const pos = this.lastPosition;
           this.active = false;
-          this.sharedRef.activeOwner = null;
+          this.sharedRef.releaseMoveOwner(this.action);
           this.cooldownUntil = ts + cooldownMs;
-          this.recalibrateBaseline(null);
+          this.sharedRef.markLost(ts);
           return [
             context.createEvent({
               action: this.action,
@@ -219,92 +139,64 @@ export class LateralMoveDetector implements ActionDetector {
     }
 
     this.lastValidAt = ts;
-    this.lastConfidence = sample.confidence;
-    this.lastPosition = { x: sample.centerX, y: sample.centerY };
+    this.lastConfidence = obs.moveConfidence;
+    this.lastPosition = { x: obs.centerX, y: obs.centerY };
 
-    // Update shared calibration once per frame timestamp
-    if (ts > this.sharedRef.lastSampleTimestamp) {
-      this.sharedRef.lastSampleTimestamp = ts;
-      this.sharedRef.prevCenterX = sample.centerX;
-      this.sharedRef.prevCenterTimestamp = ts;
-
-      if (
-        this.sharedRef.phase === "calibrating" &&
-        this.sharedRef.activeOwner === null
-      ) {
-        this.sharedRef.calibrationSamples.push({ x: isoX, scale });
-        if (this.sharedRef.calibrationSamples.length > CALIBRATION_WINDOW_FRAMES) {
-          this.sharedRef.calibrationSamples.shift();
-        }
-        if (this.sharedRef.calibrationSamples.length === CALIBRATION_WINDOW_FRAMES) {
-          const xs = this.sharedRef.calibrationSamples.map((s) => s.x);
-          const spread = Math.max(...xs) - Math.min(...xs);
-          if (spread <= 0.14 * k * scale) {
-            const meanX = xs.reduce((a, b) => a + b, 0) / xs.length;
-            this.sharedRef.baselineIsoX = meanX;
-            this.sharedRef.phase = "ready";
-          }
-        }
-      }
-    }
-
-    // Never produce events while calibrating or when baseline is unset
-    if (
-      this.sharedRef.phase !== "ready" ||
-      this.sharedRef.baselineIsoX === null
-    ) {
+    if (!this.sharedRef.isMoveCalibrated()) {
       this.confirmStartedAt = null;
+      this.sharedRef.setConfirmingMove(this.action, false);
       return [];
     }
 
     const dir = this.direction;
-    const dxNorm = (isoX - this.sharedRef.baselineIsoX) / scale;
+    const dxNorm = (obs.isoX - this.sharedRef.baselineIsoX!) / obs.scale;
     const signedDx = dir * dxNorm;
-    const signedVx = dir * isoVx;
+    const signedVx = dir * obs.isoVx;
 
     if (!this.active) {
-      // Mutual exclusion: another direction owns active state
       if (this.sharedRef.activeOwner !== null || ts < this.cooldownUntil) {
         this.confirmStartedAt = null;
+        this.sharedRef.setConfirmingMove(this.action, false);
         return [];
       }
 
-      // 0.42 * (4/3) = 0.56 torso scale; 0.22 * (4/3) = 0.2933 isotropic units/s
       const passesEnter = signedDx >= 0.42 * k && signedVx >= 0.22 * k;
       if (passesEnter) {
+        this.sharedRef.setConfirmingMove(this.action, true);
         if (this.confirmStartedAt === null) {
           this.confirmStartedAt = ts;
         }
         if (ts - this.confirmStartedAt >= minConfirmMs) {
           this.active = true;
           this.sharedRef.activeOwner = this.action;
+          this.sharedRef.setConfirmingMove(this.action, false);
           this.confirmStartedAt = null;
           this.stopStartedAt = null;
           this.reverseStartedAt = null;
-          this.peakIsoX = isoX;
+          this.peakIsoX = obs.isoX;
           return [
             context.createEvent({
               action: this.action,
               phase: "started",
-              confidence: sample.confidence,
+              confidence: obs.moveConfidence,
               timestamp: ts,
               magnitude: Number(signedDx.toFixed(4)),
-              position: { x: sample.centerX, y: sample.centerY },
+              position: { x: obs.centerX, y: obs.centerY },
             }),
           ];
         }
       } else {
         this.confirmStartedAt = null;
+        this.sharedRef.setConfirmingMove(this.action, false);
       }
       return [];
     }
 
-    // Track peak displacement along direction during active move
     if (
       this.peakIsoX === null ||
-      dir * (isoX - this.peakIsoX) > 0
+      dir * (obs.isoX - this.peakIsoX) > 0
     ) {
-      this.peakIsoX = isoX;
+      this.peakIsoX = obs.isoX;
     }
 
     // Check reversal mid-movement
@@ -313,20 +205,17 @@ export class LateralMoveDetector implements ActionDetector {
         this.reverseStartedAt = ts;
       }
       if (ts - this.reverseStartedAt >= 45) {
-        const turnaroundIsoX = this.peakIsoX ?? isoX;
+        const turnaroundIsoX = this.peakIsoX ?? obs.isoX;
         this.finishMove(ts, cooldownMs);
-        // Set turnaround point immediately as new baseline so opposite move detects cleanly
-        this.sharedRef.baselineIsoX = turnaroundIsoX;
-        this.sharedRef.phase = "ready";
-        this.sharedRef.calibrationSamples = [];
+        this.sharedRef.anchorMoveBaseline(turnaroundIsoX);
         return [
           context.createEvent({
             action: this.action,
             phase: "ended",
             endReason: "completed",
-            confidence: sample.confidence,
+            confidence: obs.moveConfidence,
             timestamp: ts,
-            position: { x: sample.centerX, y: sample.centerY },
+            position: { x: obs.centerX, y: obs.centerY },
           }),
         ];
       }
@@ -334,22 +223,22 @@ export class LateralMoveDetector implements ActionDetector {
       this.reverseStartedAt = null;
     }
 
-    // Check stopping at new position (speed settles near 0)
-    if (Math.abs(isoVx) < 0.12 * k) {
+    // Check stopping at new position
+    if (Math.abs(obs.isoVx) < 0.12 * k) {
       if (this.stopStartedAt === null) {
         this.stopStartedAt = ts;
       }
       if (ts - this.stopStartedAt >= 110) {
         this.finishMove(ts, cooldownMs);
-        this.recalibrateBaseline(isoX, scale);
+        this.sharedRef.anchorMoveBaseline(obs.isoX);
         return [
           context.createEvent({
             action: this.action,
             phase: "ended",
             endReason: "completed",
-            confidence: sample.confidence,
+            confidence: obs.moveConfidence,
             timestamp: ts,
-            position: { x: sample.centerX, y: sample.centerY },
+            position: { x: obs.centerX, y: obs.centerY },
           }),
         ];
       }
@@ -360,15 +249,15 @@ export class LateralMoveDetector implements ActionDetector {
     // Check hysteresis retreat back to baseline
     if (signedDx <= 0.18 * k && signedVx <= 0.05 * k) {
       this.finishMove(ts, cooldownMs);
-      this.recalibrateBaseline(isoX, scale);
+      this.sharedRef.anchorMoveBaseline(obs.isoX);
       return [
         context.createEvent({
           action: this.action,
           phase: "ended",
           endReason: "completed",
-          confidence: sample.confidence,
+          confidence: obs.moveConfidence,
           timestamp: ts,
-          position: { x: sample.centerX, y: sample.centerY },
+          position: { x: obs.centerX, y: obs.centerY },
         }),
       ];
     }
@@ -377,48 +266,32 @@ export class LateralMoveDetector implements ActionDetector {
       context.createEvent({
         action: this.action,
         phase: "ongoing",
-        confidence: sample.confidence,
+        confidence: obs.moveConfidence,
         timestamp: ts,
         magnitude: Number(Math.max(0, signedDx).toFixed(4)),
-        position: { x: sample.centerX, y: sample.centerY },
+        position: { x: obs.centerX, y: obs.centerY },
       }),
     ];
   }
 
   private finishMove(ts: number, cooldownMs: number): void {
     this.active = false;
-    this.sharedRef.activeOwner = null;
+    this.sharedRef.releaseMoveOwner(this.action);
     this.stopStartedAt = null;
     this.reverseStartedAt = null;
     this.peakIsoX = null;
     this.cooldownUntil = ts + cooldownMs;
   }
-
-  private recalibrateBaseline(settledIsoX: number | null, scale = 0.25): void {
-    if (settledIsoX === null) {
-      this.sharedRef.phase = "calibrating";
-      this.sharedRef.baselineIsoX = null;
-      this.sharedRef.calibrationSamples = [];
-      return;
-    }
-    this.sharedRef.phase = "calibrating";
-    this.sharedRef.baselineIsoX = null;
-    // Seed 2 steady samples from current settled position so 2 more steady frames lock cleanly
-    this.sharedRef.calibrationSamples = [
-      { x: settledIsoX, scale },
-      { x: settledIsoX, scale },
-    ];
-  }
 }
 
 export function createMoveLeftDetector(
-  sharedRef?: MoveReferenceState
+  sharedRef?: PostureReference
 ): LateralMoveDetector {
   return new LateralMoveDetector("MOVE_LEFT", -1, sharedRef);
 }
 
 export function createMoveRightDetector(
-  sharedRef?: MoveReferenceState
+  sharedRef?: PostureReference
 ): LateralMoveDetector {
   return new LateralMoveDetector("MOVE_RIGHT", 1, sharedRef);
 }
@@ -426,9 +299,9 @@ export function createMoveRightDetector(
 export function createMoveDetectorPair(): {
   left: LateralMoveDetector;
   right: LateralMoveDetector;
-  sharedRef: MoveReferenceState;
+  sharedRef: PostureReference;
 } {
-  const sharedRef = createMoveReferenceState();
+  const sharedRef = new PostureReference();
   return {
     left: createMoveLeftDetector(sharedRef),
     right: createMoveRightDetector(sharedRef),
@@ -437,29 +310,33 @@ export function createMoveDetectorPair(): {
 }
 
 /**
- * Returns ActionDetectorFactories scoped to a per-pipeline shared reference,
- * preserving playerId isolation across multiple players.
+ * Returns ActionDetectorFactories with zero unbounded closure arrays (fixes pipeline reset leak).
+ * When invoked inside MovementEventPipeline, the per-player PostureReference is injected directly.
+ * When invoked standalone outside a pipeline, each left/right pair shares a fresh PostureReference cleanly.
  */
 export function createMoveDetectorFactories(): [
   ActionDetectorFactory,
   ActionDetectorFactory,
 ] {
-  const refsByOrder: MoveReferenceState[] = [];
-  let leftIndex = 0;
-  let rightIndex = 0;
+  let pendingRef: PostureReference | null = null;
+  let assignedCount = 0;
+
+  const takeRef = (provided?: PostureReference): PostureReference => {
+    if (provided) return provided;
+    if (!pendingRef) {
+      pendingRef = new PostureReference();
+      assignedCount = 0;
+    }
+    const ref = pendingRef;
+    assignedCount += 1;
+    if (assignedCount >= 2) {
+      pendingRef = null;
+    }
+    return ref;
+  };
 
   return [
-    () => {
-      const ref = refsByOrder[leftIndex] ?? createMoveReferenceState();
-      refsByOrder[leftIndex] = ref;
-      leftIndex += 1;
-      return createMoveLeftDetector(ref);
-    },
-    () => {
-      const ref = refsByOrder[rightIndex] ?? createMoveReferenceState();
-      refsByOrder[rightIndex] = ref;
-      rightIndex += 1;
-      return createMoveRightDetector(ref);
-    },
+    (_thresholds, postureRef) => createMoveLeftDetector(takeRef(postureRef)),
+    (_thresholds, postureRef) => createMoveRightDetector(takeRef(postureRef)),
   ];
 }

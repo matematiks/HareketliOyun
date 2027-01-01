@@ -52,6 +52,9 @@ export class HumanVisionController {
   private disposed = false;
   private latestFrame: PoseFrame | null = null;
   private listeners = new Set<HumanTelemetryListener>();
+  private loopErrorListeners = new Set<(message: string | null) => void>();
+  private lastLoopError: string | null = null;
+  private loopErrorCount = 0;
   private lastPresentedFrames: number | null = null;
   private cameraProducedFrames = 0;
   private processedFrames = 0;
@@ -112,6 +115,28 @@ export class HumanVisionController {
     return this.poseProvider.getTelemetry();
   }
 
+  public getLastLoopError(): string | null {
+    return this.lastLoopError;
+  }
+
+  public getLoopErrorCount(): number {
+    return this.loopErrorCount;
+  }
+
+  public clearLoopError(): void {
+    this.lastLoopError = null;
+    this.loopErrorCount = 0;
+    this.emitLoopError();
+  }
+
+  public subscribeLoopError(listener: (message: string | null) => void): () => void {
+    this.loopErrorListeners.add(listener);
+    listener(this.lastLoopError);
+    return () => {
+      this.loopErrorListeners.delete(listener);
+    };
+  }
+
   public subscribe(listener: HumanTelemetryListener): () => void {
     this.listeners.add(listener);
     listener(
@@ -145,6 +170,7 @@ export class HumanVisionController {
       this.motionEngine.reset();
       this.qualityMonitor.reset();
       this.resetFrameCounters();
+      this.clearLoopError();
       this.latestFrame = null;
       this.startLoop(videoEl);
     }
@@ -160,6 +186,7 @@ export class HumanVisionController {
     this.motionEngine.reset();
     this.qualityMonitor.reset();
     this.resetFrameCounters();
+    this.clearLoopError();
     this.latestFrame = null;
     this.renderCurrent();
     this.emit();
@@ -176,6 +203,7 @@ export class HumanVisionController {
     this.cameraManager.dispose();
     this.poseProvider.dispose();
     this.listeners.clear();
+    this.loopErrorListeners.clear();
   }
 
   /**
@@ -257,7 +285,11 @@ export class HumanVisionController {
     if (typeof vfcVideo.requestVideoFrameCallback === "function") {
       const tickVfc = (now: DOMHighResTimeStamp, metadata: VideoFrameCallbackMetadata) => {
         if (!this.running || myGen !== this.loopGeneration) return;
-        this.handleVideoTick(video, now, metadata);
+        try {
+          this.handleVideoTick(video, now, metadata);
+        } catch (err) {
+          this.reportLoopError(err);
+        }
         if (!this.running || myGen !== this.loopGeneration) return;
         this.vfcHandle = vfcVideo.requestVideoFrameCallback!(tickVfc);
       };
@@ -265,7 +297,11 @@ export class HumanVisionController {
     } else {
       const tickRaf = (now: DOMHighResTimeStamp) => {
         if (!this.running || myGen !== this.loopGeneration) return;
-        this.handleVideoTick(video, now);
+        try {
+          this.handleVideoTick(video, now);
+        } catch (err) {
+          this.reportLoopError(err);
+        }
         if (!this.running || myGen !== this.loopGeneration) return;
         this.rafHandle = requestAnimationFrame(tickRaf);
       };
@@ -298,6 +334,23 @@ export class HumanVisionController {
       this.poseProvider.getTelemetry(),
       this.cameraManager.getVideoElement()
     );
+  }
+
+  private reportLoopError(err: unknown): void {
+    const detail = err instanceof Error ? err.message : String(err);
+    this.loopErrorCount += 1;
+    this.lastLoopError = `Frame loop error #${this.loopErrorCount}: ${detail}`;
+    this.emitLoopError();
+  }
+
+  private emitLoopError(): void {
+    for (const listener of this.loopErrorListeners) {
+      try {
+        listener(this.lastLoopError);
+      } catch {
+        // Guard error listeners so notification failure cannot kill frame loop
+      }
+    }
   }
 
   private emit(): void {

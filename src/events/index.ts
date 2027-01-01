@@ -1,7 +1,10 @@
 import { CrouchDetector } from "./CrouchDetector.ts";
 import { HandRaiseDetector } from "./HandRaiseDetector.ts";
 import type { ActionDetectorFactory } from "./MotionEventsAPI.ts";
-import { createMoveDetectorFactories } from "./MoveDetector.ts";
+import {
+  createMoveLeftDetector,
+  createMoveRightDetector,
+} from "./MoveDetector.ts";
 import {
   createReachLeftDetector,
   createReachRightDetector,
@@ -16,7 +19,8 @@ export function createStandardMotionDetectorFactories(): ActionDetectorFactory[]
     () => new HandRaiseDetector(),
     () => createReachLeftDetector(),
     () => createReachRightDetector(),
-    ...createMoveDetectorFactories(),
-    () => new CrouchDetector(),
+    (_thresholds, postureRef) => createMoveLeftDetector(postureRef),
+    (_thresholds, postureRef) => createMoveRightDetector(postureRef),
+    (_thresholds, postureRef) => new CrouchDetector(postureRef),
   ];
 }
